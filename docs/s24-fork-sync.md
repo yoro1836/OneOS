@@ -1,33 +1,26 @@
-# S24 (Exynos 2400) fork: upstream sync notes
+# Galaxy S24 (Exynos 2400) 포트: 문제와 해결책
 
-Notes for merging upstream OneOS into the Galaxy S24 (SM-S921N) fork. Latest sync: 0.5.35 -> 0.5.55 (branch `claude/project-thread-938hwl`).
+SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제와, 각각을 어떻게 풀었는지 정리한 문서예요. 최신 동기화는 업스트림 0.5.55 기준입니다.
 
-## What the fork carries on top of upstream
-- IMS DM stub (`OneOSImsDmStub.apk`) in the session script lists.
-- S24 panel (`e1s`) brightness and lux tables in `ddc_xml` (`guest_prepare.sh`), with extra args `$3` auto and `$4` panel.
-- In-place return when the host root grant table changed (`guest_runtime.sh` verify-return; `$STATE/strict_return` restores the reboot). A forgotten guest lock: delete `oneos_guest_lock*` in guest data/system as root.
-- Guest Vulkan renderer for Exynos (`debug.renderengine.backend=skiavkthreaded`, `guest_props.sh`): SkiaGL over ANGLE renders black.
-- Pixel guest `services_patched.jar` with five S24 patches: `guest_local_lock.py`, `guest_auto_brightness.py`, `guest_fingerprint_readonly.py`, `guest_fingerprint_location.py`, `guest_soundtrigger_no_hal_restart.py`.
+| 문제 | 원인 | 해결 |
+|---|---|---|
+| Infinity-X 게스트 검은 화면 | Exynos에서 SkiaGL(ANGLE 위)이 검게 그려짐 | 게스트 SurfaceFlinger를 Vulkan으로 강제: `debug.renderengine.backend=skiavkthreaded` (`guest_props.sh`) |
+| 임시 루트라 복귀 때 재부팅하면 루트를 잃음 | KernelSU의 실시간 권한 표가 세션 중 바뀜 | `guest_runtime.sh` verify-return이 변경 내용만 출력하고 제자리 복귀. `$STATE/strict_return`로 재부팅 방식 복원 |
+| 밝기 슬라이더가 어둡고 자동 밝기 이상 | 패널 정보 없어 폴드 값을 사용 | `ddc_xml`에 e1s 전용 nits/lux 테이블 (인자 `$3` auto, `$4` panel) |
+| Pixel 게스트 화면 잠금 | 업스트림 jar에 S24 패치 없음 | services jar에 잠금 패치 적용 (4자리 이상 PIN, 6자리 이상 길이 응답) |
+| 지문 | 게스트가 지문을 지우거나 등록하면 One UI 쪽이 깨짐 | 읽기 전용 패치 (`fpreadonly`): 제거·무효화·등록 HAL 호출 차단 |
+| 지문 아이콘이 거대한 덩어리로 그려짐 | HAL이 위치 0,0을 줌, 이미지에 pixel_pitch 없음 | sysfs 위치를 `ro.oneos.udfps_location`으로 전달, 픽셀 피치 오버레이 생성 |
+| 사운드트리거 거부 시 오디오 HAL 재시작 반복 | 재시작 액션 | 재시작 대신 로그만 남김 |
+| 게스트 잠금 비밀번호 분실 | - | 루트로 게스트 `data/system`의 `oneos_guest_lock*` 삭제 |
 
-## Merge 0.5.35 -> 0.5.55: conflicts and resolutions
-- `oneos_root.sh`, `RootScript.kt`, `StageAuditTest.kt`: take upstream's lists, re-add `OneOSImsDmStub.apk`.
-- `guest_prepare.sh` `ddc_xml`: keep S24 args/tables, add upstream's `lo` (Tab S9 FE scales from 1.0, others from 1.5).
-- `guest_runtime.sh`: keep the in-place return, use upstream's `diff` output of changed grants.
+## 업스트림 병합 요령 (0.5.35 → 0.5.55 때)
+- 스크립트 목록 충돌(`oneos_root.sh`, `RootScript.kt`, `StageAuditTest.kt`): 업스트림 목록에 `OneOSImsDmStub.apk`만 다시 추가.
+- `ddc_xml`: S24 인자와 테이블 유지, 업스트림의 Tab S9 FE용 `lo` 추가.
+- `guest_runtime.sh`: 제자리 복귀 유지 + 업스트림의 변경 항목 diff 출력.
+- 업스트림이 `guest_local_lock.py`를 바꾸면 Pixel services jar를 다시 만들어야 해요. 기본 jar를 `baksmali -a 36 -l`로 풀고, S24 패치 5개를 적용하고, `smali a`로 다시 묶어 `zip -0`으로 넣은 뒤 `pk-lock`의 jar 해시와 `guards.txt`(biometric, fpreadonly 줄 포함)를 갱신합니다. 병합할 때마다 `pk-lock`은 새로 복사해야 해요.
 
-## Rebuilding the Pixel jar (needed when guest_local_lock.py or the base jar changes)
-1. Download the base jar by hash (see `packages/pixel9-sultra.sha256` and `remote.txt`, release `sets-1` of fahadalijaved/OneOS-files).
-2. `baksmali d -a 36 -l` each `classesN.dex` (`-l` is required). smali/baksmali 3.0.3 jars are not fat: put dexlib2, util, jcommander, guava and antlr-runtime on the classpath.
-3. Run the five patches (`ONEOS_GUEST_LOCK_HELPER_DEX=smali_classes4` for the lock one), `smali a -a 36` each dir, `zip -0` the four dex files into a copy of the jar.
-4. Copy `app-android/packages` to `app-android/pk-lock`; set the new jar hash in `pixel9-sultra.sha256` and in `guards.txt`; add the S24 comment lines (including `fpreadonly`; `guest_prepare.sh` also needs `biometric`); re-pin guards.txt's own sha. Regenerate pk-lock after every merge.
-5. Put jar and guards.txt in `out/overlays_pixel_komodo_r20/` (the dir named in `app/build.gradle.kts`).
-
-pk-lock, out and `switcher/assets/guest_manager.apk` are local build inputs, not committed.
-
-## Build and test
-- SDK: `platforms;android-37.0` (sdkmanager `--channel=3`), build-tools 37.0.0, JDK 21; `GH_PACKAGES_USER/TOKEN` with read:packages; Maven Central needs a mirror init script in cloud containers.
-- `./gradlew :guest:assembleDebug`, copy the APK to `switcher/assets/guest_manager.apk`.
-- `./gradlew -Poneos.series=s25 -Poneos.testPackagesDir=pk-lock :app:assembleFullDebug`.
-- Tests must run as a non-root user (`:core:root:test`, `:core:model:test`; plus `python3 -I scripts/test-guest-local-lock.py`). Last run: 169 / 303 / 34 passing.
-- Sign with the debug key used for earlier S24 builds so installs update in place.
-
-Not phone-tested as of this sync.
+## 빌드와 테스트
+- SDK `platforms;android-37.0`, build-tools 37.0.0, JDK 21, `GH_PACKAGES_*`(read:packages).
+- `./gradlew -Poneos.series=s25 -Poneos.testPackagesDir=pk-lock :app:assembleFullDebug`
+- 테스트는 root가 아닌 사용자로: core:root 169, core:model 303, `scripts/test-guest-local-lock.py` 34 통과.
+- 이전 S24 빌드와 같은 디버그 키로 서명하면 덮어 설치돼요. 폰 테스트는 아직입니다.
