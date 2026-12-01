@@ -235,7 +235,10 @@ class ProfilesTest {
         // 0.4.31: reported on the global ColorOS build and Infinity-X (camera broken on both),
         // so it is no longer the S23's untested list.
         assertEquals(
-            listOf(xinT, pixel9, ifxT, lineage, hyper, hyperHk, oneui),
+            listOf(xinT, pixel9, ifxT, lineage, hyper, hyperHk,
+                ImageChoice(Images.ID_OXYGEN16, PackageSets.ID_OXYGEN16, tested = false),
+                ImageChoice(Images.ID_NOTHING_METROID, PackageSets.ID_NOTHING_F8U, tested = false), origin,
+                ImageChoice(Images.ID_PIXELOS_ONYX, PackageSets.ID_PIXELOS, tested = false), oneui), // 0.5.54: Nothing, OxygenOS 16, PixelOS; 0.5.46: OriginOS (owner)
             flip5.choices,
         )
         assertEquals(listOf(Profiles.ID_NOTE_EXPECT_NO_START), flip5.notes.map { it.id })
@@ -264,8 +267,9 @@ class ProfilesTest {
         assertEquals(
             listOf(Profiles.F8U, Profiles.S_ULTRA_8850, Profiles.S_ULTRA_8750, Profiles.S_8750, Profiles.FOLD7, Profiles.S_PLUS_8750,
                 Profiles.FOLD8, Profiles.S_8850, Profiles.S_8850_JP, Profiles.S_ULTRA_8650, Profiles.S_8650, Profiles.S_8550, Profiles.S_PLUS_8550,
-                Profiles.S_PLUS_8850, Profiles.S_PLUS_9965, Profiles.FOLD6, Profiles.FLIP8, Profiles.S_ULTRA_8550, Profiles.S_9945, Profiles.S_EDGE_8750,
-                Profiles.S_9965, Profiles.S_PLUS_9945, Profiles.S_ULTRA_8550_JP, Profiles.S_8550_JP, Profiles.S_PLUS_8650),
+                Profiles.S_PLUS_8850, Profiles.S_PLUS_9965, Profiles.FLIP5, Profiles.FOLD6, Profiles.FLIP8, Profiles.FOLD5, Profiles.S_ULTRA_8550, Profiles.S_9945, Profiles.S_EDGE_8750,
+                Profiles.S_9965, Profiles.S_PLUS_9945, Profiles.S_ULTRA_8550_JP, Profiles.S_8550_JP, Profiles.S_PLUS_8650,
+                Profiles.S_8750_JP), // 0.5.51: the au S25; 0.5.54: the Z Flip5 and Z Fold5 (owner)
             Profiles.BUILT_IN.filter { it.choice(Images.ID_NOTHING_METROID) != null },
         )
         // Galaxy S23 and S23+ (0.4.11): the X9U image, untested, with the will-most-likely-not-start note.
@@ -305,6 +309,9 @@ class ProfilesTest {
                 Profiles.ID_S_ULTRA_8550, Profiles.ID_S_PLUS_8550, Profiles.ID_S_8550,
                 Profiles.ID_S_ULTRA_8550_JP, // 0.4.92: the au S23 Ultra, the S23 Ultra's list
                 Profiles.ID_S_8550_JP, // 0.4.93: the au S23, the S23's list
+                Profiles.ID_FLIP5, // 0.5.46 (owner): the S23s' chip
+                Profiles.ID_FOLD5, // 0.5.47 (owner): the same chip
+                Profiles.ID_S_8750_JP, // 0.5.51: the au S25, the S25's list
             ),
             offerOrigin.map { it.id }.toSet(),
         )
@@ -320,7 +327,7 @@ class ProfilesTest {
                 Profiles.F8U, Profiles.S_ULTRA_8850, Profiles.S_ULTRA_8750, Profiles.S_8750, Profiles.FOLD7, Profiles.S_PLUS_8750, Profiles.FOLD8,
                 Profiles.S_8850, Profiles.S_8850_JP, Profiles.S_ULTRA_8650, Profiles.S_8650, Profiles.S_8550, Profiles.S_PLUS_8550, Profiles.S_PLUS_8850,
                 Profiles.S_PLUS_9965, Profiles.FLIP7, Profiles.A56, Profiles.A57, Profiles.FLIP5,
-                Profiles.FOLD6, Profiles.A07, Profiles.FLIP8, Profiles.A36, Profiles.FOLD5,
+                Profiles.FOLD6, Profiles.A07, Profiles.FLIP8, Profiles.A36, Profiles.FOLD5, Profiles.FOLD4,
                 Profiles.S_ULTRA_8550, Profiles.FLIP6, Profiles.S_9945, Profiles.S_EDGE_8750, Profiles.S_FE_9945,
                 Profiles.A26, Profiles.A17, Profiles.A16, Profiles.S_9965, Profiles.A16_4G, Profiles.A16_S166, Profiles.A35, Profiles.A54, Profiles.A27, Profiles.A17_5G, Profiles.FLIP7_FE,
                 Profiles.A06, Profiles.A07_5G, Profiles.A15, Profiles.A24, Profiles.A25, Profiles.A33, Profiles.A34, Profiles.A53, Profiles.E55,
@@ -330,6 +337,17 @@ class ProfilesTest {
                 Profiles.M35, Profiles.M36, Profiles.A15_5G, Profiles.S_PLUS_8650,
                 // 0.5.28: the Galaxy S26 FE (Exynos 2500), the Z Flip7's systems on the bar settings.
                 Profiles.S26_FE,
+                // 0.5.42: the Galaxy S22+ with Snapdragon.
+                Profiles.S_PLUS_8450,
+                // 0.5.41: the Galaxy Tabs, OxygenOS 17 for tablets only (testing).
+                Profiles.TAB_S9, Profiles.TAB_S10_FE, Profiles.TAB_S10_FE_WIFI, Profiles.TAB_S12_ULTRA, Profiles.TAB_S9_FE_PLUS, Profiles.TAB_S9_FE,
+                // 0.5.47: the Galaxy Tab S9 FE 5G (owner).
+                Profiles.TAB_S9_FE_5G,
+                Profiles.TAB_S9_ULTRA, Profiles.TAB_S11,
+                // 0.5.48: the Galaxy Tab S11 Ultra (owner).
+                Profiles.TAB_S11_ULTRA,
+                // 0.5.51: the au Galaxy S25 (SCG31).
+                Profiles.S_8750_JP,
             ),
             Profiles.BUILT_IN,
         )
@@ -378,6 +396,12 @@ class ProfilesTest {
         // is matched in any case, the model number only as the phone writes it.
         assertEquals(Profiles.S_8550_JP, Profiles.resolve("SCG19", "SCG19", "SM8550").profile)
         assertEquals(Profiles.S_8550_JP, Profiles.resolve("SCG19", "scg19", "SM8550").profile)
+        // 0.5.51: the au S25 (SCG31) the same way: the S25's systems and note (vendor device pa1q).
+        assertEquals(Profiles.S_8750_JP, Profiles.resolve("SCG31", "SCG31", "SM8750").profile)
+        assertEquals(Profiles.S_8750_JP, Profiles.resolve("SCG31", "scg31", "SM8750").profile)
+        assertEquals(listOf("s-8750-jp", "Galaxy S25 (au)", FormFactor.BAR), listOf(Profiles.S_8750_JP.id, Profiles.S_8750_JP.label, Profiles.S_8750_JP.form))
+        assertEquals(listOf(Profiles.S_8750.choices, Profiles.S_8750.notes), listOf(Profiles.S_8750_JP.choices, Profiles.S_8750_JP.notes))
+        assertNull(Profiles.resolve("SCG31", "SCG31", "SM8650").profile)
         assertEquals(
             listOf("s-8550-jp", "Galaxy S23 (au)", FormFactor.BAR),
             listOf(Profiles.S_8550_JP.id, Profiles.S_8550_JP.label, Profiles.S_8550_JP.form),
@@ -442,6 +466,34 @@ class ProfilesTest {
         assertEquals(Profiles.M36, Profiles.resolve("SM-M366B", "m36x", "s5e8835").profile)
         assertEquals(listOf("m36", "Galaxy M36 5G", FormFactor.BAR), listOf(Profiles.M36.id, Profiles.M36.label, Profiles.M36.form))
         assertNull(Profiles.resolve("SM-M366B", "m35x", "s5e8835").profile)
+        // Galaxy Tab S9 FE Wi-Fi (SM-X510, gts9fewifi, s5e8835; PR #371): the A26's Exynos 1380 systems plus OxygenOS 17 Pad.
+        assertEquals(Profiles.TAB_S9_FE, Profiles.resolve("SM-X510", "gts9fewifi", "s5e8835").profile)
+        assertEquals(listOf("tab-s9-fe", "Galaxy Tab S9 FE", FormFactor.BAR), listOf(Profiles.TAB_S9_FE.id, Profiles.TAB_S9_FE.label, Profiles.TAB_S9_FE.form))
+        assertNull(Profiles.resolve("SM-X510", "gts9fe", "s5e8835").profile)
+        assertNull(Profiles.resolve("SM-X510", "gts9fewifi", "SM8450").profile)
+        assertNull(Profiles.resolve("SM-X516B", "gts9fewifi", "s5e8835").profile)
+        assertTrue(Profiles.TAB_S9_FE in Profiles.TABLETS)
+        // 0.5.47: the Tab S9 FE 5G (SM-X516B/N, gts9fe; findings-6d47aeba), the Wi-Fi model's choices and notes.
+        assertEquals(Profiles.TAB_S9_FE_5G, Profiles.resolve("SM-X516N", "gts9fe", "s5e8835").profile)
+        assertEquals(Profiles.TAB_S9_FE_5G, Profiles.resolve("SM-X516B", "gts9fe", "s5e8835").profile)
+        assertEquals(listOf("tab-s9-fe-5g", "Galaxy Tab S9 FE 5G"), listOf(Profiles.TAB_S9_FE_5G.id, Profiles.TAB_S9_FE_5G.label))
+        assertEquals(listOf(Profiles.TAB_S9_FE.choices, Profiles.TAB_S9_FE.notes, Profiles.TAB_S9_FE.form),
+            listOf(Profiles.TAB_S9_FE_5G.choices, Profiles.TAB_S9_FE_5G.notes, Profiles.TAB_S9_FE_5G.form))
+        assertTrue(Profiles.TAB_S9_FE_5G in Profiles.TABLETS)
+        // 0.5.48 (owner): the Tab S11 Ultra (SM-X930, gts11uwifi, MT6991; findings-37123bcf), the Tab S11's choices; and
+        // One UI 9.5 next to the tablet system on every Tab.
+        assertEquals(Profiles.TAB_S11_ULTRA, Profiles.resolve("SM-X930", "gts11uwifi", "MT6991").profile)
+        assertEquals(listOf(Profiles.TAB_S11.choices, Profiles.TAB_S11.notes), listOf(Profiles.TAB_S11_ULTRA.choices, Profiles.TAB_S11_ULTRA.notes))
+        for (t in Profiles.TABLETS) assertEquals(t.id, listOf(Images.ID_OXYGEN17_PAD, Images.ID_ONEUI95), t.choices.map { it.imageId })
+        // Owner (2026-11-25): the tablet system and One UI 9.5 only.
+        assertEquals(
+            listOf(
+                ImageChoice(Images.ID_OXYGEN17_PAD, PackageSets.ID_OXYGEN17_PAD, tested = false),
+                ImageChoice(Images.ID_ONEUI95, PackageSets.ID_ONEUI95, tested = false),
+            ),
+            Profiles.TAB_S9_FE.choices,
+        )
+        assertEquals(Profiles.A26.notes, Profiles.TAB_S9_FE.notes.filter { it in Profiles.A26.notes })
         // 0.4.59: the Galaxy A27 (SM-A276B), the A36's SM6475 and generation, so its choices and notes.
         assertEquals(Profiles.A27, Profiles.resolve("SM-A276B", "a27xq", "SM6475").profile)
         assertEquals(listOf(Profiles.A36.choices, Profiles.A36.notes), listOf(Profiles.A27.choices, Profiles.A27.notes))
@@ -511,7 +563,7 @@ class ProfilesTest {
         assertNull(Profiles.F8U.choice(Images.ID_FIND_X9U_IN_1105))
         // The owner does not want the X9U (CN) image on the Fold: only the N6 and Pixel images there.
         // The Fold7 (0.4.8) takes the N6 image only; the Fold6 (0.4.33) the same.
-        assertEquals(listOf(Profiles.F8U, Profiles.FOLD7, Profiles.FOLD8, Profiles.FOLD6, Profiles.FOLD5), Profiles.BUILT_IN.filter { it.form == FormFactor.FOLD })
+        assertEquals(listOf(Profiles.F8U, Profiles.FOLD7, Profiles.FOLD8, Profiles.FOLD6, Profiles.FOLD5, Profiles.FOLD4), Profiles.BUILT_IN.filter { it.form == FormFactor.FOLD })
         // The Find X9 Ultra builds run as a phone: the bar phones and (0.4.17) the Z Flip7 on its main screen.
         assertTrue(Profiles.BUILT_IN.filter { it.choice(Images.ID_FIND_X9U_IN_1105) != null }.all { it.form == FormFactor.BAR || it.form == FormFactor.FLIP })
         assertEquals(listOf(Profiles.FLIP7, Profiles.FLIP5, Profiles.FLIP8, Profiles.FLIP6, Profiles.FLIP7_FE), Profiles.BUILT_IN.filter { it.form == FormFactor.FLIP })
@@ -532,6 +584,7 @@ class ProfilesTest {
                 Profiles.S_ULTRA_8550, Profiles.FLIP6, Profiles.S_9945, Profiles.S_EDGE_8750, Profiles.S_FE_9945, Profiles.FLIP7_FE,
                 Profiles.S25_FE, Profiles.S_PLUS_9945, Profiles.S_ULTRA_8550_JP, Profiles.S_8550_JP, Profiles.S_PLUS_8650,
                 Profiles.S26_FE, // 0.5.28: the Z Flip7's systems
+                Profiles.S_8750_JP, // 0.5.51: the au S25
             ),
             Profiles.BUILT_IN.filter { it.choice(Images.ID_PIXEL_KOMODO) != null },
         )
@@ -597,8 +650,21 @@ class ProfilesTest {
         // Galaxy Z Fold5 (0.4.35): the Z Flip5's platform as a fold, the Fold6's systems.
         assertEquals(Profiles.FOLD5, profile("SM-F946B", "q5q", "SM8550"))
         assertEquals(FormFactor.FOLD, Profiles.FOLD5.form)
-        assertEquals(listOf(Images.ID_FIND_N6, Images.ID_INFINITYX, Images.ID_LINEAGE, Images.ID_ONEUI95), Profiles.FOLD5.choices.map { it.imageId })
+        assertEquals(listOf(Images.ID_FIND_N6, Images.ID_INFINITYX, Images.ID_LINEAGE, Images.ID_HYPEROS_LHASA, Images.ID_HYPEROS_HONGKONG, Images.ID_NOTHING_METROID, Images.ID_ORIGINOS7, Images.ID_ONEUI95), Profiles.FOLD5.choices.map { it.imageId })
         assertEquals(listOf(Profiles.ID_NOTE_OLDER_VENDOR), Profiles.FOLD5.notes.map { it.id })
+        // Galaxy Z Fold4 (SM-F936): Snapdragon 8+ Gen 1 (SM8475), One UI 8.0 stock, OxygenOS 16 only (tested).
+        assertEquals(Profiles.FOLD4, profile("SM-F936B", "q4q", "SM8475"))
+        assertEquals(Profiles.FOLD4, profile("SM-F936N", "q4q", "SM8475"))
+        assertEquals(Profiles.FOLD4, profile("SM-F936U", "q4q", "SM8475"))
+        assertEquals(FormFactor.FOLD, Profiles.FOLD4.form)
+        assertEquals(listOf(Images.ID_OXYGEN16), Profiles.FOLD4.choices.map { it.imageId })
+        assertTrue(Profiles.FOLD4.testedWithAnyImage)
+        assertEquals(listOf(true), Profiles.FOLD4.choices.map { it.tested })
+        assertEquals(listOf(Profiles.ID_NOTE_OLDER_VENDOR, Profiles.ID_NOTE_FOLD4_ISSUES), Profiles.FOLD4.notes.map { it.id })
+        assertTrue(Profiles.FOLD4.notes.first().detail.contains("vendor API 31 (Android 12) and kernel 5.10"))
+        assertTrue(Profiles.FOLD4.notes.last().detail.contains("camera does not work"))
+        assertEquals(Profiles.FOLD4, Profiles.resolve(Bundles.Q4Q.facts).profile)
+        assertEquals(FormFactor.FOLD, Bundles.Q4Q.facts.form.form)
         assertEquals(Profiles.A07, profile("SM-A075F", "a07", "MT6789"))
         assertNull(profile("SM-A075F", "a07", "s5e8855"))
         assertEquals(listOf(Images.ID_FIND_X9U_IN_1105, Images.ID_INFINITYX, Images.ID_LINEAGE, Images.ID_HYPEROS_LHASA, Images.ID_HYPEROS_HONGKONG, Images.ID_OXYGEN16, Images.ID_NOTHING_ASTEROIDS, Images.ID_PIXELOS_ONYX, Images.ID_ONEUI95), Profiles.A07.choices.map { it.imageId })
@@ -713,7 +779,9 @@ class ProfilesTest {
         for (p in Profiles.BUILT_IN) {
             // 0.5.35: the Z Fold8 takes its own set with Josh's Fold8 files (PackageSets.ONEUI95_F8).
             val expected = ImageChoice(Images.ID_ONEUI95, if (p.id == Profiles.ID_FOLD8) PackageSets.ID_ONEUI95_F8 else PackageSets.ID_ONEUI95, tested = false)
-            val onOneUi9 = p.images().any { it.sdk == 37 && it.id != Images.ID_ONEUI95 }
+            // 0.5.41: a Galaxy Tab has only its tablet system (owner: "Hide all other Heros").
+            // Pull request #371: except the Tab S9 FE, which also takes One UI 9.5 (owner, 2026-11-25).
+            val onOneUi9 = true && p.images().any { it.sdk == 37 && it.id != Images.ID_ONEUI95 }
             if (onOneUi9) {
                 assertEquals(p.id, expected, p.choices.last().copy(tested = false))
                 assertEquals(p.id, expected, p.choice(Images.ID_ONEUI95)!!.copy(tested = false))
@@ -721,7 +789,7 @@ class ProfilesTest {
                 assertNull(p.id, p.choice(Images.ID_ONEUI95))
             }
         }
-        assertEquals(51, Profiles.BUILT_IN.count { it.choice(Images.ID_ONEUI95) != null })
+        assertEquals(62, Profiles.BUILT_IN.count { it.choice(Images.ID_ONEUI95) != null }) // 0.5.51: + the au S25
         assertEquals(listOf(Images.ID_OXYGEN16), Profiles.A06.choices.map { it.imageId })
     }
 }

@@ -187,12 +187,11 @@ verify-return)
     # session of 2026-11-12). The reboot this asked for costs a phone with
     # temporary root its root altogether, and the saved list on disk is still
     # behind its read-only bind, so: say what changed and return in place. Policy and kernel modules below still decide.
-    # $STATE/strict_return brings the reboot back.
+    # $STATE/strict_return brings the reboot back. 0.5.45: the diff of which entry changed.
     GC=0
     if ! cmp -s "$B/root" "$B/return.root"; then
-        echo 'Guest runtime: host root grants or manager changed'
-        echo "Guest runtime: at the switch: $(tr '\n' ';' < "$B/root" | head -c 1500)"
-        echo "Guest runtime: at the return: $(tr '\n' ';' < "$B/return.root" | head -c 1500)"
+        echo 'Guest runtime: host root grants or manager changed:'
+        { diff "$B/root" "$B/return.root" 2>/dev/null || true; } | grep '^[-+<>] *[a-z]' | head -n 20 | sed 's/^/    /'
         [ ! -f "$STATE/strict_return" ] || exit 1
         GC=1
     fi
