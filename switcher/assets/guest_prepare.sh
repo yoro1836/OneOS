@@ -473,6 +473,11 @@ GUEST_SYSTEM_EXT="$ROOTFS/system_ext"
 # UI's /product (see host_part_mounts at the top).
 GUEST_PRODUCT="$ROOTFS/system/product"
 [ -L "$GUEST_PRODUCT" ] && GUEST_PRODUCT="$ROOTFS/product"
+GUEST_EVOX=0
+if grep -qs '^ro.evolution.version=' "$GUEST_PRODUCT/etc/build.prop" ||
+   grep -qs '^  "image": "evox17-garnet",$' "$STAGE/.oneos_stage"; then
+    GUEST_EVOX=1
+fi
 ONEUI95_IMAGE=0
 if grep -qx 'ro.build.PDA=S948BXXU6ZZKN' "$ROOTFS/system/build.prop" 2>/dev/null; then
     ONEUI95_IMAGE=1
@@ -2677,7 +2682,7 @@ else
     # FingerprintService is null", run 41). Only with the fpreadonly guard
     # (patches/guest_fingerprint_readonly.py): without it the guest could remove
     # One UI's fingerprints from the sensor. ONEOS_GUEST_FINGERPRINT=0 leaves it off.
-    if [ "${ONEOS_GUEST_FINGERPRINT:-1}" = 1 ] && grep '^#' "$STAGE/guards.txt" | grep -qw fpreadonly &&
+    if [ "$GUEST_EVOX" = 0 ] && [ "${ONEOS_GUEST_FINGERPRINT:-1}" = 1 ] && grep '^#' "$STAGE/guards.txt" | grep -qw fpreadonly &&
        grep '^#' "$STAGE/guards.txt" | grep -qw biometric; then
         mkdir -p "$DOV/up/permissions" &&
             printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<permissions>' '    <feature name="android.hardware.fingerprint" />' '</permissions>' > "$DOV/up/permissions/oneos-fingerprint.xml" &&
@@ -5034,11 +5039,12 @@ fi
 # Only a set whose services.jar refuses removals copies the lists: a guest that lists One UI's fingerprints
 # without it would delete one from the phone when "Delete" is tapped. Every other set keeps its empty lists.
 # 0.5.56: the guest's own fingerprints (patches/guest_fp_own.py: a throwaway secure user, One UI's never touched), on
-# by default for a set whose services.jar carries it (guards.txt names the patch). ONEOS_GUEST_FP_OWN=0 turns it off:
-# the guest then borrows One UI's enrolments, as before. The flag lives in the guest's data, read by OneOSGuestFp.
+# by default for a set whose services.jar carries it (guards.txt names the patch).
+# ONEOS_GUEST_FP_OWN=0 disables guest enrollment. Evolution X always skips the host fingerprint import.
+# The flag lives in the guest's data, read by OneOSGuestFp.
 # 0.5.56 (owner, 12-01: "guest only ofcourse!!!!"): on every sensor, optical, ultrasonic and side-key alike, so the
 # fingerprint works in the guest the same way on every phone (proven on the A36's optical sensor; ultrasonic and
-# side-key untested). ONEOS_GUEST_FP_OWN=0 turns it off: the guest then borrows One UI's enrolments.
+# side-key untested).
 FPO_FLAG="$STAGE/data/system/oneos_guest_fp_own"
 FPO_DEF=1
 if grep -q 'patches/guest_fp_own.py' "$STAGE/guards.txt" 2>/dev/null && [ "${ONEOS_GUEST_FP_OWN:-$FPO_DEF}" = 1 ]; then
@@ -5046,7 +5052,7 @@ if grep -q 'patches/guest_fp_own.py' "$STAGE/guards.txt" 2>/dev/null && [ "${ONE
         mkdir -p "$STAGE/data/system" && : > "$FPO_FLAG" && chown 1000:1000 "$FPO_FLAG" 2>/dev/null &&
             chmod 644 "$FPO_FLAG" && $BB chcon u:object_r:system_data_file:s0 "$FPO_FLAG" 2>/dev/null
     fi
-    echo "Guest biometrics: the guest enrols its own fingerprints (throwaway secure user; ONEOS_GUEST_FP_OWN=0: One UI's)"
+    echo "Guest biometrics: the guest enrols its own fingerprints (throwaway secure user)"
 elif [ ! -L "$FPO_FLAG" ]; then
     rm -f "$FPO_FLAG"
 fi
@@ -5083,6 +5089,8 @@ if [ "${ONEOS_GUEST_BIOMETRICS:-1}" = 1 ] && grep -q '^# biometric-remove guard'
     bio=0
     if [ -f "$STAGE/data/system/oneos_guest_fp_own" ] && [ ! -L "$STAGE/data/system/oneos_guest_fp_own" ]; then
         echo "Guest biometrics: the guest's own fingerprints kept (ONEOS_GUEST_FP_OWN; One UI's list not carried)"
+    elif [ "$GUEST_EVOX" = 1 ]; then
+        echo "Guest biometrics: Evolution X skips One UI fingerprint import"
     else
         rm -f "$BIO_DST"/settings_fingerprint*.xml
         bio=0
@@ -6324,7 +6332,7 @@ mkdir -p "$STAGE/data/media/0" "$STAGE/data/media/obb" "$STAGE/data/vendor_de/0"
 # every switch so that a print removed in One UI is gone here too. Not before
 # the guest made its user folder (the first start has no screen lock anyway).
 BIO_DST="$STAGE/data/system/users/0"
-if [ -f "$PETC/permissions/oneos-fingerprint.xml" ]; then
+if [ "$GUEST_EVOX" = 0 ] && [ -f "$PETC/permissions/oneos-fingerprint.xml" ]; then
     mkdir -p "$STAGE/data/vendor_de/0/fpdata"
     chown 1000:1000 "$STAGE/data/vendor_de/0/fpdata" 2>/dev/null; chmod 700 "$STAGE/data/vendor_de/0/fpdata" 2>/dev/null
     $BB chcon u:object_r:fingerprint_vendor_data_file:s0 "$STAGE/data/vendor_de/0/fpdata" 2>/dev/null || true

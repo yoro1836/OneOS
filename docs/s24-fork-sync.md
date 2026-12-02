@@ -7,6 +7,7 @@ SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제�
 - 업스트림 0.5.56의 Redmi Note 13 Pro 게스트 이미지(`evox17-garnet`)와 `evox` 패키지 세트를 사용합니다. 이미지와 SHA-256은 [다운로드 문서](download-images.md#evolution-x-17-redmi-note-13-pro-build)에 있습니다. S24는 `s25` APK에서 Evolution X를 테스트 미완료 상태로 표시합니다.
 - 한국판 SM-S921N의 e1s에서 Samsung Vulkan 드라이버가 확인되면 Evolution X 세션에 `skiavkthreaded`를 기본 적용합니다. Infinity-X의 검은 화면 사례를 근거로 한 우회이며, Evolution X의 화면 출력과 블러는 실기기 확인이 필요합니다. `ONEOS_GUEST_RE_VULKAN=0`으로 이미지 기본값을 사용할 수 있습니다.
 - e1s의 nits/lux 테이블이 들어가는 디스플레이 설정에서 중복 종료 태그를 제거했습니다.
+- 업스트림 0.5.56의 `guest_fp_own.py`로 Evolution X 설정에서 게스트 PIN을 사용해 지문을 직접 등록합니다. `evox` 패키지에 포함되어 있으며, One UI 지문 목록은 가져오지 않습니다. SM-S921N의 초음파 센서에서는 아직 확인하지 못했습니다.
 
 | 문제 | 원인 | 해결 |
 |---|---|---|
@@ -14,7 +15,7 @@ SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제�
 | 임시 루트라 복귀 때 재부팅하면 루트를 잃음 | KernelSU의 실시간 권한 표가 세션 중 바뀜 | `guest_runtime.sh` verify-return이 변경 내용만 출력하고 제자리 복귀. `$STATE/strict_return`로 재부팅 방식 복원 |
 | 밝기 슬라이더가 어둡고 자동 밝기 이상 | 패널 정보 없어 폴드 값을 사용 | `ddc_xml`에 e1s 전용 nits/lux 테이블 (인자 `$3` auto, `$4` panel) |
 | Pixel 게스트 화면 잠금 | 업스트림 jar에 S24 패치 없음 | services jar에 잠금 패치 적용 (4자리 이상 PIN, 6자리 이상 길이 응답) |
-| 지문 | 게스트가 지문을 지우거나 등록하면 One UI 쪽이 깨짐 | 읽기 전용 패치 (`fpreadonly`): 제거·무효화·등록 HAL 호출 차단 |
+| Pixel 포크 지문 | 게스트가 지문을 지우거나 등록하면 One UI 쪽이 깨짐 | 읽기 전용 패치 (`fpreadonly`): 제거·무효화·등록 HAL 호출 차단 |
 | 지문 아이콘이 거대한 덩어리로 그려짐 | HAL이 위치 0,0을 줌, 이미지에 pixel_pitch 없음 | sysfs 위치를 `ro.oneos.udfps_location`으로 전달, 픽셀 피치 오버레이 생성 |
 | 사운드트리거 거부 시 오디오 HAL 재시작 반복 | 재시작 액션 | 재시작 대신 로그만 남김 |
 | 게스트 잠금 비밀번호 분실 | - | 루트로 게스트 `data/system`의 `oneos_guest_lock*` 삭제 |

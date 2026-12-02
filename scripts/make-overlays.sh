@@ -404,7 +404,16 @@ KEY_DIRS="$KEY_DIRS $(python3 -I "$ROOT/switcher/patches/guest_auto_brightness.p
 # guest_prepare.sh turns the guest's fingerprint service on only with this
 # guard; a framework of another shape goes without both.
 FPRO=0
-if NEW=$(python3 -I "$ROOT/switcher/patches/guest_fingerprint_readonly.py" "$WORK/services"); then
+FP_OWN=0
+if { "$DEBUGFS" -R "cat /system/product/etc/build.prop" "$IMG" 2>/dev/null
+     "$DEBUGFS" -R "cat /product/etc/build.prop" "$IMG" 2>/dev/null; } | grep -q '^ro.evolution.version='; then
+    for g in guest_no_biometric_remove guest_fp_own guest_fp_own_cleanup; do
+        NEW=$(python3 -I "$ROOT/switcher/patches/$g.py" "$WORK/services")
+        [ -n "$NEW" ] || { echo "Evolution X: $g did not patch services.jar" >&2; exit 1; }
+        KEY_DIRS="$KEY_DIRS $NEW"
+    done
+    FP_OWN=1
+elif NEW=$(python3 -I "$ROOT/switcher/patches/guest_fingerprint_readonly.py" "$WORK/services"); then
     KEY_DIRS="$KEY_DIRS $NEW"
     FPRO=1
 else
@@ -1205,6 +1214,10 @@ python3 -I "$ROOT/scripts/check-dex.py" $JARS
     echo "# installd and IOemNetd codes read on the phone at runtime (OneOSInstalldCodes, OneOSOemNetdCodes): One UI 9.0 and 9.5 phones"
     echo "# charger power from Samsung's charging_type in BatteryService (OneOSChargePower)"
     [ "$FPRO" = 1 ] && echo "# fpreadonly guard: the phone's fingerprint templates are not removed, invalidated or added to (patches/guest_fingerprint_readonly.py)"
+    if [ "$FP_OWN" = 1 ]; then
+        echo "# biometric-remove guard: host templates are protected (patches/guest_no_biometric_remove.py)"
+        echo "# Evolution X guest fingerprint enrollment (patches/guest_fp_own.py, patches/guest_fp_own_cleanup.py)"
+    fi
     [ "$VOLD_GVLD" = 1 ] && echo "# guest vold name: gvld (vold_patched, service.incremental_patched.so and services_patched.jar)"
     # HyperOS images (miui-services_patched.jar) and Pixel images list their
     # files in the order and with the notes each set was built with.

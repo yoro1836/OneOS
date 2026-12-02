@@ -127,12 +127,16 @@ class Prepare(unittest.TestCase):
             dst.mkdir(parents=True)
             (dst / 'settings_fingerprint_7.xml').write_text('stale')
             env = {'STAGE': str(t / 'stage'), 'PETC': str(t / 'petc'), 'BB': 'true',
-                   'ONEOS_HOST_USER_DIR': str(t / 'host'), 'PATH': '/usr/bin:/bin'}
+                   'ONEOS_HOST_USER_DIR': str(t / 'host'), 'GUEST_EVOX': '0', 'PATH': '/usr/bin:/bin'}
             r = subprocess.run(['sh', '-c', script], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn('1 list(s)', r.stdout)
             self.assertEqual(sorted(p.name for p in dst.iterdir()), ['settings_fingerprint_0.xml'])
             self.assertEqual((dst / 'settings_fingerprint_0.xml').read_text(), 'one ui')
+            (dst / 'settings_fingerprint_0.xml').write_text('guest')
+            r = subprocess.run(['sh', '-c', script], env={**env, 'GUEST_EVOX': '1'}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((dst / 'settings_fingerprint_0.xml').read_text(), 'guest')
             (t / 'petc/permissions/oneos-fingerprint.xml').unlink()
             r = subprocess.run(['sh', '-c', script], env=env, capture_output=True, text=True)
             self.assertIn('Guest fingerprint: off', r.stdout)
