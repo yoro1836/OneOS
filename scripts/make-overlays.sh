@@ -286,6 +286,16 @@ BUILDS = [
         "service.incremental.so": "65f64a5a2acceac6599c17f0c411d240df471ccb35671767db2bc6c77973c01e",
         "crashrecovery-aosp.capex": "9c91e1be46fc23edd010f94f306e1b337dad6bc525a967c9c7ccc2aa2a75acd2",
     }, [("vold", 0xe00b, NAME), ("vold", 0x6345c, TRY_START), ("service.incremental.so", 0x64540, NAME)]),
+    # Evolution X 12.4 (garnet, Redmi Note 13 Pro 5G, CP2A.260605.016, EvolutionX-17.0-20261117-garnet-12.4): the
+    # binary's only "\0vold\0" at 0xe1af; try_start's tbz w19, #0, +0xd4 at 0x6262c, right after isDeclared(
+    # "android.system.vold.IVold/default", adr 0x13ceb at 0x625e0) through the service manager's vtable +0x48 and
+    # mov w19, w0, as in PixelOS. service.incremental.so has the string at 0x64541 (as PixelOS's). Its crashrecovery
+    # capex is AOSP's com.android.crashrecovery.
+    ("Evolution X 12.4 CP2A.260605.016 (garnet)", {
+        "vold": "ace3c3036070caa0b0c1000e60edafd7cb7b1805eb47240ec33fc3efa4cb98a4",
+        "service.incremental.so": "518bbff8bc26c46fefbe82ef1884804ca8d74e03ef379a19829037b8841b3099",
+        "crashrecovery-aosp.capex": "cbc4c43512e71b213aaa37538988445c867fa811beaa4cbf313f020e5e049e76",
+    }, [("vold", 0xe1af, NAME), ("vold", 0x6262c, TRY_START), ("service.incremental.so", 0x64540, NAME)]),
 ]
 def read(name):
     p = os.path.join(work, name)
@@ -397,6 +407,9 @@ FPRO=0
 if NEW=$(python3 -I "$ROOT/switcher/patches/guest_fingerprint_readonly.py" "$WORK/services"); then
     KEY_DIRS="$KEY_DIRS $NEW"
     FPRO=1
+else
+    # The upstream guest-enrolment hooks use the guest lock and require a writable sensor session.
+    KEY_DIRS="$KEY_DIRS $(python3 -I "$ROOT/switcher/patches/guest_fp_own.py" "$WORK/services")"
 fi
 # Where the under-display sensor is, when the HAL does not say (Samsung's):
 # patches/guest_fingerprint_location.py. Without it only the icon is missing.

@@ -1,6 +1,12 @@
 # Galaxy S24 (Exynos 2400) 포트: 문제와 해결책
 
-SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제와, 각각을 어떻게 풀었는지 정리한 문서예요. 최신 동기화는 업스트림 0.5.55 기준입니다.
+SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제와, 각각을 어떻게 풀었는지 정리한 문서예요. 최신 동기화는 업스트림 0.5.56 기준입니다.
+
+## Evolution X 12.4
+
+- 업스트림 0.5.56의 Redmi Note 13 Pro 게스트 이미지(`evox17-garnet`)와 `evox` 패키지 세트를 사용합니다. 이미지와 SHA-256은 [다운로드 문서](download-images.md#evolution-x-17-redmi-note-13-pro-build)에 있습니다. S24는 `s25` APK에서 Evolution X를 테스트 미완료 상태로 표시합니다.
+- 한국판 SM-S921N의 e1s에서 Samsung Vulkan 드라이버가 확인되면 Evolution X 세션에 `skiavkthreaded`를 기본 적용합니다. Infinity-X의 검은 화면 사례를 근거로 한 우회이며, Evolution X의 화면 출력과 블러는 실기기 확인이 필요합니다. `ONEOS_GUEST_RE_VULKAN=0`으로 이미지 기본값을 사용할 수 있습니다.
+- e1s의 nits/lux 테이블이 들어가는 디스플레이 설정에서 중복 종료 태그를 제거했습니다.
 
 | 문제 | 원인 | 해결 |
 |---|---|---|

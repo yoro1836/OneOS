@@ -33,7 +33,8 @@ exec {REAL_GREP} "$@"
 A25 = {'ro.board.platform': 'universal8825', 'ro.hardware': 's5e8825', 'ro.soc.manufacturer': 'Samsung'}
 A34 = {'ro.board.platform': 'mt6877', 'ro.hardware': 'mt6877', 'ro.soc.manufacturer': 'Mediatek'}
 S23FE = {'ro.board.platform': 'universal9925', 'ro.hardware': 's5e9925', 'ro.soc.manufacturer': 'Samsung'}
-S24 = {'ro.board.platform': 'erd9945', 'ro.hardware': 's5e9945', 'ro.soc.manufacturer': 'Samsung'}
+S24 = {'ro.board.platform': 'erd9945', 'ro.hardware': 's5e9945', 'ro.soc.manufacturer': 'Samsung',
+       'ro.product.model': 'SM-S921N', 'ro.product.vendor.device': 'e1s'}
 S22U = {'ro.board.platform': 'taro', 'ro.hardware': 'qcom', 'ro.soc.manufacturer': 'QTI'}
 
 
@@ -48,7 +49,7 @@ class RenderEngineProps(unittest.TestCase):
                 (store / RR).write_text(host); names.append(RR)
             (root / 'host').write_text(''.join(n + '\n' for n in names))
             (root / 'new').write_text('ro.guest.other=1\n' + (f'{RR}={image_retry}\n' if image_retry is not None else ''))
-            (stage / '.oneos_stage').write_text('{"image": "%s", "set": "x"}\n' % image)
+            (stage / '.oneos_stage').write_text('{\n  "image": "%s",\n  "set": "x"\n}\n' % image)
             if mali: (root / 'mali.so').write_text('')
             if kgsl: (root / 'gpu_model').write_text('Adreno')
             if vkso: (root / 'vulkan.so').write_text('')
@@ -142,6 +143,16 @@ class RenderEngineProps(unittest.TestCase):
                 kw.setdefault('mali', False)
                 lines, rev, new, ovr, held = self.run_case(S24, image='pixel9proxl-komodo', image_retry=None, **kw)
                 self.assertEqual('REV=', rev)
+
+    def test_evolution_x_on_the_korean_s24_defaults_to_vulkan(self):
+        args = dict(image='evox17-garnet', image_retry=None, mali=False, vkso=True)
+        self.assertEqual('REV=skiavkthreaded', self.run_case(S24, **args)[1])
+        product_device = {**S24, 'ro.product.vendor.device': '', 'ro.product.device': 'e1s'}
+        self.assertEqual('REV=skiavkthreaded', self.run_case(product_device, **args)[1])
+        self.assertEqual('REV=', self.run_case(S24, **args, env={'ONEOS_GUEST_RE_VULKAN': '0'})[1])
+        for phone in ({**S24, 'ro.product.model': 'SM-S921B'}, {**S24, 'ro.product.vendor.device': 'e1q'}):
+            self.assertEqual('REV=', self.run_case(phone, **args)[1])
+        self.assertEqual('REV=', self.run_case(S24, **{**args, 'vkso': False})[1])
 
     def test_mediatek_keeps_the_other_images_choice(self):
         lines, rev, new, ovr, held = self.run_case(A34, mali=False, vkso=True, image='pixel9proxl-komodo', image_retry=None)

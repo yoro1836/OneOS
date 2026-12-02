@@ -113,9 +113,9 @@ class Prepare(unittest.TestCase):
         self.assertIn('grep -qw biometric', cond)
 
     def test_list_carried_over(self):
-        block = self.TEXT[self.TEXT.index('BIO_DST="$STAGE/data/system/users/0"'):]
+        block = self.TEXT[self.TEXT.rindex('\nBIO_DST="$STAGE/data/system/users/0"'):]
         block = block[:block.index('\nfi\n')]
-        script = block + '\nfi\n'
+        script = 'chown() { :; }\n' + block + '\nfi\n'
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             (t / 'petc/permissions').mkdir(parents=True)

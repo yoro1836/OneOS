@@ -120,6 +120,19 @@ class CurveTest(unittest.TestCase):
         self.assertNotIn('autoBrightness', out)
         xml.dom.minidom.parseString(out)
 
+    def test_e1s_uses_its_stock_brightness_table_and_lux_curve(self):
+        doc = xml.dom.minidom.parseString(self.xml('wide', '', 'auto', 'e1s'))
+        brightness = doc.getElementsByTagName('screenBrightnessMap')[0]
+        points = {float(p.getElementsByTagName('nits')[0].firstChild.data):
+                  float(p.getElementsByTagName('value')[0].firstChild.data)
+                  for p in brightness.getElementsByTagName('point')}
+        self.assertAlmostEqual(points[500], 255 / 1275)
+        self.assertEqual(points[2450], 1.0)
+        auto = doc.getElementsByTagName('autoBrightness')[0]
+        lux = [int(v.firstChild.data) for v in auto.getElementsByTagName('first')]
+        self.assertIn(12000, lux)
+        self.assertEqual(lux, sorted(set(lux)))
+
     def test_the_lux_curve_rises_inside_the_panels_floats(self):
         for m in ('', '2.4', '4.0', '5.2980394'):
             with self.subTest(m=m):
