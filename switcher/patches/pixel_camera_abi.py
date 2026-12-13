@@ -375,11 +375,53 @@ READ6_SEC = re.compile(
     r"    :cond_\1\n    move v1, v2\n\n    :goto_\2\n    iput-boolean v1, p0, Landroid/content/res/CameraCompatibilityInfo;->mShouldOverrideLensFacingFrontToBack:Z\n")
 
 
+# The Android 18 preview GSI (DP21.261120.006): the write as One UI 9.5's, the read compiled with if-nez and one label.
+READ6_A18 = re.compile(
+    r"(?:    \.line \d+\n)?    invoke-virtual \{p1\}, Landroid/os/Parcel;->readByte\(\)B\n\n    move-result p1\n\n    if-nez p1, :cond_(\d+)\n\n"
+    r"    move v1, v2\n\n    :cond_\1\n    iput-boolean v1, p0, Landroid/content/res/CameraCompatibilityInfo;->mShouldOverrideLensFacingFrontToBack:Z\n")
+
+
+# The Android 18 preview's CameraStatus reads a sixth field, clientUserId, after deviceId; One UI 9.0's cameraserver
+# writes five, so in addListener's CameraStatus[] every later element started an int early and one came back null
+# (A36 fourth run 12-05: BiometricService died in CameraManagerGlobal.updateAllCameraStatusLocked). Not read: 0.
+STATUS = "android/hardware/CameraStatus.smali"
+STATUS_USER = re.compile(
+    r"(?:    \.line \d+\n)?    invoke-virtual \{p1\}, Landroid/os/Parcel;->readInt\(\)I\n\n    move-result p1\n\n"
+    r"    iput p1, p0, Landroid/hardware/CameraStatus;->clientUserId:I\n")
+
+
+def patch_status(root, changed):
+    try:
+        path = find_smali(root, STATUS)
+    except SystemExit:
+        return None
+    text = open(path).read()
+    if "clientUserId:I" not in text:
+        return None
+    n = len(STATUS_USER.findall(text))
+    if n == 0 and "iput p1, p0, Landroid/hardware/CameraStatus;->clientUserId:I" not in text:
+        # Already not read: a set's framework_patched.jar run again (pixel18-a16: a16_camera.py puts back only the
+        # camera interface classes, CameraStatus keeps the One UI 9 build's change). One UI 8 writes five fields too.
+        changed.append("CameraStatus: sixth field (clientUserId) already not read")
+        return None
+    if n != 1:
+        die("CameraStatus: the clientUserId read found %d times (one expected)" % n)
+    open(path, "w").write(STATUS_USER.sub("", text))
+    changed.append("CameraStatus: sixth field (clientUserId) not read")
+    return path
+
+
 def patch_compat(root, changed):
     path = find_smali(root, COMPAT)
     text = open(path).read()
     if "mShouldOverrideLensFacingFrontToBack" not in text:
         return None
+    if text.count(WRITE6) == 0 and len(WRITE6_SEC.findall(text)) == 1 and len(READ6_A18.findall(text)) == 1:
+        text = WRITE6_SEC.sub("", text)
+        text = READ6_A18.sub("", text)
+        open(path, "w").write(text)
+        changed.append("CameraCompatibilityInfo: sixth field (mShouldOverrideLensFacingFrontToBack) not written or read (Android 18 shape)")
+        return path
     if text.count(WRITE6) == 0 and len(WRITE6_SEC.findall(text)) == 1 and len(READ6_SEC.findall(text)) == 1:
         text = WRITE6_SEC.sub("", text)
         text = READ6_SEC.sub("", text)
@@ -456,6 +498,10 @@ def main(root, table_path):
         p = None if os.environ.get("ONEOS_CAMERA_KEEP_COMPAT") == "1" else patch_compat(root, changed)
     if p:
         dirs.add(os.path.relpath(p, root).split(os.sep)[0])
+    # ONEOS_CAMERA_KEEP_STATUS_USER=1: a host that writes clientUserId itself.
+    q = None if os.environ.get("ONEOS_CAMERA_KEEP_STATUS_USER") == "1" else patch_status(root, changed)
+    if q:
+        dirs.add(os.path.relpath(q, root).split(os.sep)[0])
     for c in changed:
         print(f"pixel_camera_abi: {c}", file=sys.stderr)
     if not dirs:

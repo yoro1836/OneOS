@@ -129,6 +129,15 @@ class RenderEngineProps(unittest.TestCase):
         self.assertEqual(('REV=', [f'{RR}=0']), (rev, new))
         self.assertEqual([f'guest_props: {RR}=0 for the session (no Adreno: SkiaGL would wait for kgsl forever)'], lines)
 
+    def test_coloros_xclipse_and_adreno_keep_default_renderengine(self):
+        lines, rev, new, _, _ = self.run_case(S23FE, mali=False, image='coloros17-findx9u-in-1105')
+        self.assertEqual(('REV=', [f'{RR}=0']), (rev, new))
+        self.assertEqual([
+            f'guest_props: {RR}=0 for the session (no Adreno: SkiaGL would wait for kgsl forever)',
+        ], lines)
+        lines, rev, new, _, _ = self.run_case(S22U, mali=False, kgsl=True, image='coloros17-findx9u-in-1105')
+        self.assertEqual(([], 'REV=', [f'{RR}=1']), (lines, rev, new))
+
 
     def test_other_systems_on_an_xclipse_exynos_get_vulkan(self):
         # Galaxy S24, Pixel image: GLES is ANGLE on Vulkan there, blur dropped frames.

@@ -1,6 +1,9 @@
 package com.fahadali.oneos.session
 
+import com.fahadali.oneos.AppText
+import com.fahadali.oneos.R
 import android.content.Context
+import com.fahadali.oneos.core.model.DownloadSources
 import com.fahadali.oneos.core.model.Hashes
 import java.io.File
 import java.io.FileOutputStream
@@ -38,7 +41,8 @@ object SetDownloader {
      * else a public file of the shared Drive folder, without the virus-scan page large files get.
      */
     fun url(source: String, sha256: String): String =
-        if (source == "sf") {
+        if (source == DownloadSources.HF) DownloadSources.hfSetUrl(sha256)
+        else if (source == "sf") {
             require(Regex("[0-9a-f]{64}").matches(sha256))
             SF_FILES + sha256
         }
@@ -50,6 +54,14 @@ object SetDownloader {
             "https://github.com/$repo/releases/download/$tag/$sha256"
         }
         else "https://drive.usercontent.google.com/download?id=$source&export=download&confirm=t"
+
+    /** The server a source names, as setup shows it ("from Hugging Face", 0.5.57, owner: show the mirror for the fixes too). */
+    fun label(source: String): String = when {
+        source == DownloadSources.HF -> "Hugging Face"
+        source == "sf" -> "SourceForge"
+        source.startsWith("gh:") -> "GitHub"
+        else -> "Google Drive"
+    }
 
     fun dir(ctx: Context): File = File(ctx.applicationContext.filesDir, "oneos-files").apply { mkdirs() }
 
@@ -72,27 +84,34 @@ object SetDownloader {
      */
     fun fetch(
         ctx: Context, f: AppAssets.Staged, sources: List<String>, cancelled: () -> Boolean,
-        connections: MutableSet<HttpURLConnection>? = null, progress: (Long) -> Unit,
+        connections: MutableSet<HttpURLConnection>? = null, onSource: (String) -> Unit = {}, progress: (Long) -> Unit,
     ) {
         if (cached(ctx, f) != null) { progress(f.bytes); return }
-        if (sources.isEmpty()) throw Failed("${f.name} has no download source")
+        if (sources.isEmpty()) throw Failed(AppText.get(R.string.job_dl_no_source, f.name))
         val part = File(dir(ctx), "${f.sha256}.part")
         if (part.length() > f.bytes) part.delete()
         // 0.4.65: SourceForge right after GitHub (11-08: github.com answered 504 for hours, every phone fell on
         // the Drive copies and they ran out the same day).
-        val (github, others) = sources.partition { it.startsWith("gh:") }
-        val (sf, drive) = others.partition { it == "sf" }
+        // 0.5.57: Hugging Face and SourceForge hold every set file under its hash, so they are tried for each file
+        // even where its list does not name them; the user's Download source choice (or, on Auto, the fastest of a
+        // 2 MiB probe, once per app process) decides which of GitHub / Hugging Face / SourceForge comes first.
+        val (mirrors, drive) = (sources + DownloadSources.HF + "sf").distinct().partition { DownloadSources.kind(it) != null }
         val start = if (drive.isEmpty()) 0 else drive.indices.random()
-        val order = github + sf + drive.indices.map { drive[(start + it) % drive.size] }
+        val pref = MirrorProbe.preference(ctx)
+        val speeds = if (pref == DownloadSources.AUTO) MirrorProbe.setSpeeds(mirrors, f.sha256) else emptyMap()
+        val order = DownloadSources.order(pref, mirrors, speeds) + drive.indices.map { drive[(start + it) % drive.size] }
         var last: Exception? = null
         var refused = 0
         for (source in order) {
+            onSource(label(source))
             for (attempt in 1..3) {
                 if (cancelled()) throw Failed("stopped")
                 try {
-                    download(part, url(source, f.sha256), f.bytes, f.name, cancelled, connections, progress)
+                    // 30 s without a byte is a stalled mirror: the next one resumes from the same .part (0.5.57).
+                    val stall = if (DownloadSources.kind(source) != null) 30_000 else 150_000
+                    download(part, url(source, f.sha256), f.bytes, f.name, cancelled, connections, stall, progress)
                     verify(part, f.bytes, f.sha256, f.name)
-                    if (!part.renameTo(File(dir(ctx), f.sha256))) throw Failed("could not keep ${f.name}")
+                    if (!part.renameTo(File(dir(ctx), f.sha256))) throw Failed(AppText.get(R.string.job_dl_keep_failed, f.name))
                     return
                 } catch (e: Refused) {
                     refused++
@@ -108,9 +127,9 @@ object SetDownloader {
             }
         }
         if (refused == order.size) {
-            throw Failed("no download server is handing out ${f.name} right now (Google Drive's daily limit, or GitHub): try again in a few hours")
+            throw Failed(AppText.get(R.string.job_dl_no_server, f.name))
         }
-        throw Failed("${f.name}: ${last?.message ?: "download failed"}")
+        throw Failed("${f.name}: ${last?.message ?: AppText.get(R.string.job_dl_failed)}")
     }
 
     /**
@@ -120,14 +139,14 @@ object SetDownloader {
      */
     internal fun download(
         part: File, from: String, bytes: Long, name: String, cancelled: () -> Boolean,
-        connections: MutableSet<HttpURLConnection>? = null, progress: (Long) -> Unit,
+        connections: MutableSet<HttpURLConnection>? = null, readTimeoutMs: Int = 150_000, progress: (Long) -> Unit,
     ) {
         val have = part.length()
         if (have == bytes) return
         val c = URL(from).openConnection() as HttpURLConnection
         c.connectTimeout = 30_000
         // Drive took up to 80 s before the first byte of some files (0.4.41 on the Fold, and from the server).
-        c.readTimeout = 150_000
+        c.readTimeout = readTimeoutMs
         c.instanceFollowRedirects = true
         if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
         // The caller can close it from another thread (a stop): a blocked read then ends at once.
@@ -136,10 +155,10 @@ object SetDownloader {
             val code = c.responseCode
             val type = c.contentType.orEmpty()
             // Drive answers an HTML page instead of the file when it refuses (quota, a removed file).
-            if (type.startsWith("text/html")) throw Refused("the server did not hand out $name (HTTP $code): try again later")
+            if (type.startsWith("text/html")) throw Refused(AppText.get(R.string.job_dl_server_html, name, code))
             // Not there, or refused for now (GitHub's 404 for a missing asset, a rate limit): the next source.
             if (code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_FORBIDDEN || code == 429) {
-                throw Refused("the server did not hand out $name (HTTP $code)")
+                throw Refused(AppText.get(R.string.job_dl_server_refused, name, code))
             }
             val append = have > 0 && code == HttpURLConnection.HTTP_PARTIAL
             if (code != HttpURLConnection.HTTP_OK && !append) throw IOException("HTTP $code")
@@ -156,7 +175,7 @@ object SetDownloader {
                         // Checked again after a read that may have blocked for a long time.
                         if (cancelled()) throw Failed("stopped")
                         if (n < 0) break
-                        if (done + n > bytes) throw Failed("$name is larger than the app expects")
+                        if (done + n > bytes) throw Failed(AppText.get(R.string.job_dl_too_large, name))
                         out.write(buf, 0, n)
                         done += n
                         progress(done)
@@ -174,7 +193,7 @@ object SetDownloader {
     internal fun verify(part: File, bytes: Long, sha256: String, name: String) {
         if (part.length() != bytes) {
             part.delete()
-            throw Failed("$name arrived with ${part.length()} of $bytes bytes")
+            throw Failed(AppText.get(R.string.job_dl_short, name, part.length(), bytes))
         }
         val md = MessageDigest.getInstance("SHA-256")
         RandomAccessFile(part, "r").use { r ->
@@ -187,7 +206,7 @@ object SetDownloader {
         }
         if (Hashes.hex(md.digest()) != sha256) {
             part.delete()
-            throw Failed("$name arrived damaged (its hash is not the app's)")
+            throw Failed(AppText.get(R.string.job_dl_damaged, name))
         }
     }
 
