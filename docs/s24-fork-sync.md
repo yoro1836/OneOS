@@ -1,6 +1,6 @@
 # Galaxy S24 (Exynos 2400) 포트: 문제와 해결책
 
-SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제와, 각각을 어떻게 풀었는지 정리한 문서예요. 최신 동기화는 업스트림 0.5.56 기준입니다.
+SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제와, 각각을 어떻게 풀었는지 정리한 문서예요. 최신 동기화는 업스트림 0.5.73 기준입니다.
 
 ## Evolution X 12.4
 
@@ -33,6 +33,13 @@ SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제�
 - `ddc_xml`: S24 인자와 테이블 유지, 업스트림의 Tab S9 FE용 `lo` 추가.
 - `guest_runtime.sh`: 제자리 복귀 유지 + 업스트림의 변경 항목 diff 출력.
 - 업스트림이 `guest_local_lock.py`를 바꾸면 Pixel services jar를 다시 만들어야 해요. 기본 jar를 `baksmali -a 36 -l`로 풀고, S24 패치 5개를 적용하고, `smali a`로 다시 묶어 `zip -0`으로 넣은 뒤 `pk-lock`의 jar 해시와 `guards.txt`(biometric, fpreadonly 줄 포함)를 갱신합니다. 병합할 때마다 `pk-lock`은 새로 복사해야 해요.
+
+## 업스트림 0.5.73 병합 (2026-12-13)
+- 충돌 8개, 모두 양쪽 유지: 스크립트 목록에 `OneOSImsDmStub.apk`, make-overlays의 S24 지문 분기 + 업스트림 얼굴 기능 가드, 부트 애니메이션 넘김 + 워커 재시작 제한, 복귀 진단은 `p9`/`p10`.
+- 자동 밝기: 업스트림도 0.5.57부터 `ddc_auto`로 lux 곡선을 넣어요. S24 곡선(`ddc_xml` `$3`)이 이미 있는 파일은 건너뛰게 했고, One UI 게스트에는 S24 곡선도 넣지 않아요(업스트림과 같은 규칙).
+- Pixel 9 jar 기준이 `db4e639c`(r21, 업스트림 잠금 포함, 헬퍼는 classes5)로 바뀌어 S24 패치 5개로 다시 만듦 → `5cda738d`, guards `019faf30`, 세트 폴더 `out/overlays_pixel_komodo_r21`.
+- Nothing jar 기준은 그대로(`adc98886`)라 `25aac66f` 재사용.
+- `test-guest-local-lock.py`의 apktool 줄을 업스트림 make-overlays(`b -f`)에 맞춤.
 
 ## 빌드와 테스트
 - SDK `platforms;android-37.0`, build-tools 37.0.0, JDK 21, `GH_PACKAGES_*`(read:packages).

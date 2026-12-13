@@ -1020,7 +1020,7 @@ class SourceTest(unittest.TestCase):
         line = 'KEY_DIRS="$KEY_DIRS $(python3 -I "$ROOT/switcher/patches/guest_local_lock.py" "$WORK/services")"\n'
         self.assertEqual(text.count(line), 1)
         self.assertGreater(text.index(line), text.index('\ndone\n', loop))
-        self.assertLess(text.index(line), text.index('java -jar "$APKTOOL" b -q -o "$WORK/rebuilt.jar"'))
+        self.assertLess(text.index(line), text.index('java -jar "$APKTOOL" b -f -q -o "$WORK/rebuilt.jar"'))
 
     def test_the_smali_build_script_checks_what_it_makes(self):
         text = (ROOT / 'scripts/build-guest-lock-smali.sh').read_text()
