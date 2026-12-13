@@ -26,8 +26,8 @@ import sys
 REL = os.path.join("com", "android", "server", "soundtrigger_middleware", "DefaultHalFactory.smali")
 MARK = "OneOSSoundTrigger"
 PAT = re.compile(
-    r'(?P<i>[ \t]*)const-string (?P<a>v\d+), "sys\.audio\.restart\.hal"\n(?P<m>(?:\s*\.line \d+\n|\s*\n)*)'
-    r'[ \t]*const-string (?P<b>v\d+), "1"\n(?P<n>(?:\s*\.line \d+\n|\s*\n)*)'
+    r'(?P<i>[ \t]*)(?P<op>const-string(?:/jumbo)?) (?P<a>v\d+), "sys\.audio\.restart\.hal"\n(?P<m>(?:\s*\.line \d+\n|\s*\n)*)'
+    r'[ \t]*(?P<op2>const-string(?:/jumbo)?) (?P<b>v\d+), "1"\n(?P<n>(?:\s*\.line \d+\n|\s*\n)*)'
     r'[ \t]*invoke-static \{(?P=a), (?P=b)\}, Landroid/os/SystemProperties;->set\(Ljava/lang/String;Ljava/lang/String;\)V\n')
 
 
@@ -53,9 +53,10 @@ def main():
         fail("sys.audio.restart.hal is set %d times in the known form, named %d times" % (n, t.count('"sys.audio.restart.hal"')))
 
     def rep(m):
-        i, a, b = m.group("i"), m.group("a"), m.group("b")
-        return (f'{i}const-string {a}, "{MARK}"\n\n'
-                f'{i}const-string {b}, "sound trigger HAL restart asked for; not done in a guest (the audio HAL is One UI\'s)"\n\n'
+        # Nothing OS keeps the name in a dex past 65536 strings: const-string/jumbo there.
+        i, a, b, op = m.group("i"), m.group("a"), m.group("b"), m.group("op")
+        return (f'{i}{op} {a}, "{MARK}"\n\n'
+                f'{i}{op} {b}, "sound trigger HAL restart asked for; not done in a guest (the audio HAL is One UI\'s)"\n\n'
                 f'{i}invoke-static {{{a}, {b}}}, Landroid/util/Slog;->w(Ljava/lang/String;Ljava/lang/String;)I\n')
 
     t = PAT.sub(rep, t)

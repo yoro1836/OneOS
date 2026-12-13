@@ -20,6 +20,14 @@ SM-S921N (e1s, One UI 9 / Android 17)에서 OneOS를 돌리면서 만난 문제�
 | 사운드트리거 거부 시 오디오 HAL 재시작 반복 | 재시작 액션 | 재시작 대신 로그만 남김 |
 | 게스트 잠금 비밀번호 분실 | - | 루트로 게스트 `data/system`의 `oneos_guest_lock*` 삭제 |
 
+## Nothing OS 5.0
+
+- 업스트림이 S24(Exynos)에 이미 `nothingos5-metroid` 이미지를 `nothing-f8u` 세트로 제공해요(테스트 미완료). 업스트림 jar에는 S24 패치가 없어서, Pixel처럼 `services_patched.jar`를 다시 만들어 `pk-lock`에 넣습니다.
+- 기본 jar `adc98886`(nothing_r43)를 `baksmali d -a 36 -l`로 풀고 `guest_local_lock.py`(PIN 길이), `guest_auto_brightness.py`, `guest_fingerprint_readonly.py`, `guest_soundtrigger_no_hal_restart.py`를 적용 → `smali a -a 36` → `zip -0`. 결과 jar `25aac66f`, guards.txt `7ef03df8`(S24 줄과 `fpreadonly` 줄 추가).
+- Nothing의 `DefaultHalFactory`는 문자열이 65536개를 넘는 dex에 있어 `const-string/jumbo`를 써요. 사운드트리거 패치가 그 형태도 받도록 고쳤습니다.
+- 지문 위치는 업스트림 `guest_udfps_location.py`(이미 jar에 있음)를 쓰고, S24의 `guest_fingerprint_location.py`는 넣지 않았어요(같은 메서드를 두 번 고치게 됨).
+- 화면이 검게 나오면 `ONEOS_GUEST_RE_VULKAN=1`로 Vulkan RenderEngine을 시험해 볼 수 있어요(Pixel에서는 블러가 사라졌던 설정이라 기본값은 이미지 그대로).
+
 ## 업스트림 병합 요령 (0.5.35 → 0.5.55 때)
 - 스크립트 목록 충돌(`oneos_root.sh`, `RootScript.kt`, `StageAuditTest.kt`): 업스트림 목록에 `OneOSImsDmStub.apk`만 다시 추가.
 - `ddc_xml`: S24 인자와 테이블 유지, 업스트림의 Tab S9 FE용 `lo` 추가.
