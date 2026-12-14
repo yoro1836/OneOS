@@ -24,8 +24,11 @@ import java.net.URL
  * and the cache are unit tested on the JVM; only [fetch] itself needs a network.
  */
 object OneiosHostDevices {
-    /** The OneiOS repo the manifest is fetched from ([OneiosReleases.REPO]'s main branch, the committed file). */
-    const val REPO = OneiosReleases.REPO
+    /**
+     * The OneiOS repo the manifest is fetched from (its main branch, the committed file): yoro1836's fork, whose
+     * devices.json has the Galaxy S24 / S24+ Exynos row (galaxy-s24-exynos), so this build offers iOS 27 there.
+     */
+    const val REPO = "yoro1836/OneiOS"
 
     /** The committed manifest's path in the repo (OneiOS's root; the oneios-phone guard test keeps it in step). */
     const val REMOTE_PATH = "devices.json"
