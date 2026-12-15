@@ -137,11 +137,11 @@ object OneiosSteps {
                 Step(Id.IMAGE, State.FAILED, tool.failure!!.title, reason = tool.failure.line, log = Log.TOOL)
             ran(OneiosFlow.Job.IMPORT_IMAGE) -> plain(OneiosKind.IMAGE).let { Step(Id.IMAGE, State.FAILED, it.title, reason = it.line, log = Log.ROOT) }
             i.flow.image == OneiosFlow.Check.FAILED -> Step(Id.IMAGE, State.FAILED, i.flow.imageLine, reason = i.flow.problem?.line, log = Log.ROOT)
-            st?.image != null -> Step(Id.IMAGE, State.DONE, i.flow.imageLine)
+            st?.iosStaged == true -> Step(Id.IMAGE, State.DONE, i.flow.imageLine)
             !runtimeDone -> Step(Id.IMAGE, State.WAITING, after(Id.RUNTIME))
             else -> Step(Id.IMAGE, State.TODO, Id.IMAGE.about)
         }
-        val imageDone = st?.image != null && i.flow.image != OneiosFlow.Check.FAILED
+        val imageDone = st?.iosStaged == true && i.flow.image != OneiosFlow.Check.FAILED
 
         // Update the kernel: the image's kernel.kc against the runtime's kernel build; it builds (oneios-tool), then
         // puts the build in (root's finish kernel). Both run by themselves when a newer kernel is there ([auto]).
@@ -153,6 +153,8 @@ object OneiosSteps {
             job.running == OneiosFlow.Job.FINISH_KERNEL || job.running == OneiosFlow.Job.RESTORE_KERNEL ->
                 Step(Id.KERNEL, State.RUNNING, null, jobProgress(job))
             !runtimeDone || !imageDone -> Step(Id.KERNEL, State.WAITING, after(if (!runtimeDone) Id.RUNTIME else Id.IMAGE))
+            // Only the iOS root: iKernel runs iOS's own kernel from it, there is no kernel.kc to build.
+            st?.rootOnly == true -> Step(Id.KERNEL, State.DONE, "iKernel runs from the iOS root: no kernel.kc to build")
             // Root refused to put the build in: its reason; the build is kept, so a tap tries again without building.
             ran(OneiosFlow.Job.FINISH_KERNEL, OneiosFlow.Job.RESTORE_KERNEL) ->
                 plain(null).let { Step(Id.KERNEL, State.FAILED, it.title, reason = it.line, log = Log.ROOT) }
@@ -179,7 +181,7 @@ object OneiosSteps {
             i.status == null || i.flow.mark(OneiosFlow.Step.PHONE) == OneiosFlow.Mark.FAILED -> null
             // Not staged, or not usable; a failed later run with a usable package staged does not hold the switch back.
             i.status.runtime == null || i.status.runtime.placeholder || i.flow.runtime == OneiosFlow.Check.FAILED -> Id.RUNTIME
-            i.status.image == null || i.flow.image == OneiosFlow.Check.FAILED -> Id.IMAGE
+            !i.status.iosStaged || i.flow.image == OneiosFlow.Check.FAILED -> Id.IMAGE
             else -> null
         }
     }

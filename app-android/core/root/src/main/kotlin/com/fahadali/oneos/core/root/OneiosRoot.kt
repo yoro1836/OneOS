@@ -416,6 +416,8 @@ data class OneiosStatus(
     val staged: Boolean = false,
     val runtime: Runtime? = null,
     val image: Image? = null,
+    /** The iOS root iKernel reads iOS's files from, with its data disk (root's `ikroot` line); null = none. */
+    val ikernelRoot: IkernelRoot? = null,
     /** The staged runtime's own kernel (`runtime.json`'s `kernel`); null = none recorded. */
     val runtimeKernel: Kernel? = null,
     /** The staged image set's kernel.kc; null = none recorded. */
@@ -455,9 +457,21 @@ data class OneiosStatus(
     /** The engine change and switch verify both executables against the staged hashes. */
     val ikernelReady: Boolean get() = ikernelAvailable && ikernelGpuHostAvailable
 
+    /**
+     * iOS can start without an image set: only the iOS root for iKernel is staged and the runtime carries `bin/ikernel`
+     * (the switch then holds the engine to ikernel). The page treats the image step as done.
+     */
+    val rootOnly: Boolean get() = image == null && ikernelRoot != null && ikernelAvailable
+
+    /** An image set, or the iOS root that stands for one ([rootOnly]). */
+    val iosStaged: Boolean get() = image != null || rootOnly
+
     data class Runtime(val version: String, val sessionAbi: String, val xnuhost: String, val imageFormats: String, val placeholder: Boolean = false)
 
     data class Image(val format: String, val version: String, val build: String, val bytes: Long?)
+
+    /** The iOS root's version and build (its SystemVersion.plist), "unknown" when it does not say. */
+    data class IkernelRoot(val version: String, val build: String)
 
     /** A staged kernel: its build id, and for an image's kernel.kc its SHA-256 and whether a fallback set is kept. */
     data class Kernel(val buildId: String, val xnu: String = "", val kcSha256: String = "", val hasFallback: Boolean = false)
@@ -482,6 +496,9 @@ data class OneiosStatus(
                     "stage" -> s = s.copy(staged = w.getOrNull(1) == "present")
                     "runtime" -> if (w.size >= 5) s = s.copy(runtime = Runtime(w[1], w[2], w[3], w[4], w.getOrNull(5) == "1"))
                     "image" -> if (w.size >= 4 && w[1] != "none") s = s.copy(image = Image(w[1], w[2], w[3], w.getOrNull(4)?.toLongOrNull()))
+                    "ikroot" -> if (w.getOrNull(1) == "present") s = s.copy(
+                        ikernelRoot = IkernelRoot(w.getOrNull(2) ?: "unknown", w.getOrNull(3) ?: "unknown"),
+                    )
                     "kernel" -> when (w.getOrNull(1)) {
                         "runtime" -> if (w.size >= 3 && w[2] != "none") s = s.copy(runtimeKernel = Kernel(w[2], w.getOrNull(3).orEmpty()))
                         "image" -> if (w.size >= 4 && w[2] != "none") s = s.copy(

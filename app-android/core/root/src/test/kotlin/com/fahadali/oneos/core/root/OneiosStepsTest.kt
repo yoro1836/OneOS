@@ -86,6 +86,28 @@ class OneiosStepsTest {
         assertEquals(OneiosSteps.Id.RUNTIME, failed.next)
     }
 
+    /**
+     * Only the iOS root for iKernel (root's `ikroot` line) and a runtime with bin/ikernel: the image step is done with
+     * the root's line, there is no kernel.kc to build, nothing is next and nothing updates the kernel by itself. A
+     * runtime without bin/ikernel leaves the image step to do.
+     */
+    @Test
+    fun theIosRootAloneStandsForTheImageSet() {
+        val st = status("stage present", runtime, "kernel runtime $bid xnu-12377.121.6", "image none", "ikroot present 27.2.1 24B156",
+            "engine ikernel 1 1", "session none never", "outcome none", "ready 1")
+        assertTrue(st.rootOnly)
+        val v = steps(st)
+        assertEquals(listOf(OneiosSteps.State.DONE, OneiosSteps.State.DONE, OneiosSteps.State.DONE), states(v))
+        assertEquals("iOS root for iKernel · iOS 27.2.1 (24B156) · every file as staged", v.step(OneiosSteps.Id.IMAGE).line)
+        assertNull(v.next)
+        val auto = OneiosSteps.auto(OneiosSteps.AutoInput(OneiosSteps.Input(OneiosFlow.of(OneiosFlow.Input(st, true, null, null, null)), st,
+            OneiosSteps.Job(), OneiosSteps.Tool(), "xnu-other"), idle = true, latest = null, checkDue = false, tried = emptySet()))
+        assertEquals(OneiosSteps.Auto.NONE, auto)
+        val noIkernel = status("stage present", runtime, "image none", "ikroot present 27.2.1 24B156", "engine xnu 0 0",
+            "session none never", "outcome none", "ready 0 no iOS image set is staged")
+        assertEquals(OneiosSteps.Id.IMAGE, steps(noIkernel).next)
+    }
+
     @Test
     fun makeIosImageShowsTheToolsOwnProgress() {
         val st = status("stage present", runtime, "kernel runtime $bid xnu-12377.121.6", "image none", "session none never", "outcome none",

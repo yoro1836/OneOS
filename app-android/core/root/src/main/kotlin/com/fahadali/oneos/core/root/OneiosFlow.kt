@@ -147,7 +147,7 @@ object OneiosFlow {
             else -> OneiosPlain.refused(st?.notReady.orEmpty())
         }
         val runtimeCheck = check(st, st?.runtime != null, refusal, OneiosPart.RUNTIME)
-        val imageCheck = check(st, st?.image != null, refusal, OneiosPart.IMAGE)
+        val imageCheck = check(st, st?.iosStaged == true, refusal, OneiosPart.IMAGE)
         val runtimeRecord = i.runtimeRecord?.takeIf { r -> st?.runtime?.let { r.kind == OneiosKind.RUNTIME && r.matches(it.version) } == true }
         val imageRecord = i.imageRecord?.takeIf { r -> st?.image?.let { r.kind == OneiosKind.IMAGE && r.matches(it.version, it.build) } == true }
         fun failedBy(vararg jobs: Job) = failure?.takeIf { i.last in jobs }
@@ -174,9 +174,10 @@ object OneiosFlow {
         }
         val runtimeLine = st?.runtime?.let { runtimeLine(it, runtimeCheck, runtimeRecord) }
         val imageLine = st?.image?.let { imageLine(it, imageCheck, imageRecord) }
+            ?: st?.ikernelRoot?.takeIf { st.rootOnly }?.let { rootLine(it, imageCheck) }
         val runtime = packageRow(Step.RUNTIME, st?.runtime != null, runtimeCheck, arrayOf(Job.DOWNLOAD_RUNTIME, Job.IMPORT_RUNTIME), runtimeLine, true)
         val image = packageRow(
-            Step.IMAGE, st?.image != null, imageCheck, arrayOf(Job.IMPORT_IMAGE), imageLine,
+            Step.IMAGE, st?.iosStaged == true, imageCheck, arrayOf(Job.IMPORT_IMAGE), imageLine,
             runtime.mark == Mark.DONE,
         )
         val filesDone = runtime.mark == Mark.DONE && image.mark == Mark.DONE
@@ -260,6 +261,13 @@ object OneiosFlow {
     fun imageLine(m: OneiosStatus.Image, check: Check, record: OneiosStaged?): String = listOfNotNull(
         "iOS ${m.version}" + m.build.takeIf { it.isNotBlank() && it != "unknown" }?.let { " ($it)" }.orEmpty(),
         (m.bytes ?: record?.bytes)?.let(Units::bytes),
+        checkWords(check, OneiosKind.IMAGE),
+    ).joinToString(" · ")
+
+    /** "iOS root for iKernel · iOS 27.2.1 (24B156) · checked": no image set, iKernel reads the root ([OneiosStatus.rootOnly]). */
+    fun rootLine(r: OneiosStatus.IkernelRoot, check: Check): String = listOfNotNull(
+        "iOS root for iKernel",
+        r.version.takeIf { it != "unknown" }?.let { v -> "iOS $v" + r.build.takeIf { it != "unknown" }?.let { " ($it)" }.orEmpty() },
         checkWords(check, OneiosKind.IMAGE),
     ).joinToString(" · ")
 

@@ -325,6 +325,11 @@ run_preflight() {
     done
 }
 
+# <plist> <key>: the <string> after <key>key</key> in an XML plist (iOS's SystemVersion.plist), "" otherwise.
+plist_string() {
+    tr -d '\r\n\t' < "$1" 2>/dev/null | sed -n "s|.*<key>$2</key> *<string>\\([^<]*\\)</string>.*|\\1|p" | head -n 1 |
+        LC_ALL=C tr -c 'A-Za-z0-9.\n' '?' | cut -c1-32
+}
 do_status() {
     [ $# -eq 0 ] || usage "status"
     if [ ! -d "$STAGE" ]; then
@@ -345,6 +350,15 @@ do_status() {
         say "@@RESULT image $(conf "$ic" format) $(conf "$ic" version) ${b:-unknown} $(conf "$ic" bytes)"
     else
         say "@@RESULT image none"
+    fi
+    # The iOS root iKernel reads iOS's files from (ikroot): with its data disk, a session of engine=ikernel needs no
+    # image set. Its iOS version and build from the root's own SystemVersion.plist (XML), "unknown" otherwise.
+    if [ -e "$STAGE/ikernel-root/sbin/launchd" ] && [ -f "$STAGE/disks/disk0s1" ]; then
+        sv="$STAGE/ikernel-root/System/Library/CoreServices/SystemVersion.plist"
+        iv=$(plist_string "$sv" ProductVersion) ib=$(plist_string "$sv" ProductBuildVersion)
+        say "@@RESULT ikroot present ${iv:-unknown} ${ib:-unknown}"
+    else
+        say "@@RESULT ikroot none"
     fi
     # The kernels: the runtime's own (its runtime.json, recorded at finish),
     # and the image set's kernel.kc (recorded at its activation, with the
