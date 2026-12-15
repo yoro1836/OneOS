@@ -2630,65 +2630,6 @@ do_logfile() {
     say "@@OK logfile $id"
 }
 
-# The iOS root iKernel reads iOS's files from ($STAGE/ikernel-root, made on a server by the OneiOS repo's
-# scripts/ikernel-root/server-make-root.sh), from the tar stream on stdin: the app unpacks the .tar.zst the user
-# picked and feeds the plain tar here. Then a fresh data disk ($STAGE/disks/disk0s1, 128 GB sparse) formatted by the
-# staged runtime's ikernel. `replace` puts a new root over one in place (and a new, empty data disk). Never during
-# a session.
-IKROOT_FREE_KB=30000000
-do_ikroot() {
-    [ $# -le 1 ] || usage "ikroot [replace]"
-    rep=${1:-}
-    [ -z "$rep" ] || [ "$rep" = replace ] || usage "ikroot [replace]"
-    stage_ok
-    session_open && refuse "an iOS session is running: return to One UI first"
-    runtime_bin_present bin/ikernel || refuse "no OneiOS runtime with bin/ikernel is staged: get the runtime first"
-    IK="$STAGE/runtime/bin/ikernel"
-    R="$STAGE/ikernel-root" N="$STAGE/ikernel-root.new" O="$STAGE/ikernel-root.old"
-    if [ -e "$R" ] || [ -L "$R" ]; then
-        [ "$rep" = replace ] || refuse "an iOS root is in place already"
-    fi
-    if [ -z "$T" ]; then
-        set -- $(stat -f -c '%a %S' "$STAGE" 2>/dev/null)
-        [ $# -eq 2 ] && [ "$(awk -v a="$1" -v s="$2" -v k="$IKROOT_FREE_KB" 'BEGIN { print (a * s >= k * 1024) ? 1 : 0 }')" = 1 ] ||
-            refuse "/data needs about 30 GB free for the iOS root"
-    fi
-    rm -rf "$N" "$O" || die "could not clear $N"
-    mkdir "$N" && own "$N" 0700 || die "could not make $N"
-    say "@@STEP Unpacking the iOS root"
-    find_bb
-    if [ -n "$BB" ]; then "$BB" tar -x -C "$N" -f -; else tar -x -C "$N" -f -; fi ||
-        { rm -rf "$N"; die "the iOS root could not be unpacked: pick the .tar.zst of ikernel-root"; }
-    # The packed folder itself (tar -C oneios-root -cf - ikernel-root), or its contents.
-    if [ -e "$N/ikernel-root/sbin/launchd" ] || [ -L "$N/ikernel-root/sbin/launchd" ]; then src="$N/ikernel-root"
-    elif [ -e "$N/sbin/launchd" ] || [ -L "$N/sbin/launchd" ]; then src="$N"
-    else rm -rf "$N"; refuse "the file holds no iOS root (no sbin/launchd): pick the .tar.zst of ikernel-root"
-    fi
-    say "@@STEP Putting the iOS root in place"
-    [ -n "$T" ] || chown -R 0:0 "$src" || { rm -rf "$N"; die "could not give the iOS root to root"; }
-    if [ -e "$R" ] || [ -L "$R" ]; then mv "$R" "$O" || { rm -rf "$N"; die "could not move the old iOS root aside"; }; fi
-    if [ "$src" = "$N" ]; then mv "$N" "$R"; else mv "$src" "$R" && rm -rf "$N"; fi || die "could not place the iOS root"
-    own "$R" 0755 || die "could not set $R"
-    say "@@STEP Removing the old iOS root"
-    rm -rf "$O"
-    say "@@STEP Formatting the iOS data disk"
-    D="$STAGE/disks"
-    [ ! -L "$D" ] || die "$D is a link"
-    [ -d "$D" ] || { mkdir "$D" && own "$D" 0700; } || die "could not make $D"
-    rm -f "$D/disk0s1"
-    truncate -s 128G "$D/disk0s1" || die "could not make the data disk"
-    rm -rf "$STAGE/fwprep-scratch"
-    mkdir "$STAGE/fwprep-scratch" || die "could not make the scratch folder"
-    (cd "$STAGE" && "$IK" --root "$R" --scratch "$STAGE/fwprep-scratch" --panel-port 0 \
-        /sbin/newfs_apfs -C -v System /dev/disk0s1) > /dev/null 2>&1
-    rm -rf "$STAGE/fwprep-scratch"
-    if [ "$(dd if="$D/disk0s1" bs=1 skip=32 count=4 2>/dev/null)" != NXSB ]; then
-        rm -f "$D/disk0s1"
-        die "newfs_apfs did not format the data disk"
-    fi
-    say "@@OK ikroot"
-}
-
 [ -n "$T" ] || [ "$(id -u)" = 0 ] || refuse "not root"
 verb=${1:-}
 [ $# -gt 0 ] && shift
@@ -2719,6 +2660,5 @@ case "$verb" in
     sapd-place) do_sapd_place "$@" ;;
     sapd-kit) do_sapd_kit "$@" ;;
     corefetch) do_corefetch "$@" ;;
-    ikroot) do_ikroot "$@" ;;
-    *) usage "oneios_root.sh status|begin|receive|script|kbinput|kbcache|kbclean|finish|restore|switch|return|remove|check|uncheck|checkfile|logs|logfile|tool|untool|conf|corefp-place|patches|addon-merge|sapd-place|sapd-kit|corefetch|ikroot" ;;
+    *) usage "oneios_root.sh status|begin|receive|script|kbinput|kbcache|kbclean|finish|restore|switch|return|remove|check|uncheck|checkfile|logs|logfile|tool|untool|conf|corefp-place|patches|addon-merge|sapd-place|sapd-kit|corefetch" ;;
 esac

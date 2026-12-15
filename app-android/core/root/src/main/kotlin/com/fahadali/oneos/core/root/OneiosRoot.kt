@@ -135,14 +135,7 @@ object OneiosRoot {
          * wrote. Never installed; [COREFP_PLACE] extracts only `libCoreFP.so` and removes the folder. Never
          * during a session.
          */
-        COREFETCH("corefetch", Stdin.NONE),
-
-        /**
-         * The iOS root iKernel reads iOS's files from (`ikernel-root`), as a plain tar on stdin: the app unpacks the
-         * `.tar.zst` the user picked. Root puts it in place and formats a fresh data disk with the staged runtime's
-         * `ikernel`. Optional word `replace` puts it over a root in place. Never during a session.
-         */
-        IKROOT("ikroot", Stdin.DATA);
+        COREFETCH("corefetch", Stdin.NONE);
     }
 
     /** The folder of the stage the app fetches the SAPD kit into ([SAPD_KIT]) and places from ([SAPD_PLACE]). */
@@ -293,9 +286,6 @@ object OneiosRoot {
                 }
             }
             Verb.PATCHES -> need(0)
-            Verb.IKROOT -> {
-                if (args.size != 0 && args != listOf("replace")) p += "ikroot takes no arguments or replace, got ${args.size}"
-            }
             Verb.ADDON_MERGE -> {
                 if (args.size != 0 && args != listOf("replace")) p += "addon-merge takes no arguments or replace, got ${args.size}"
             }
