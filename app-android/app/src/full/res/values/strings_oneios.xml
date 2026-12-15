@@ -47,7 +47,7 @@
     <string name="oneios_image_choice_make">Make it on this phone</string>
     <string name="oneios_image_choice_make_line">Recommended. Downloads iOS from Apple (about 11 GB, once: iOS 27.2.1 or 27.0.1, your pick) and builds the image here. No PC.</string>
     <string name="oneios_image_choice_file">Use an image set I have</string>
-    <string name="oneios_image_choice_file_line">An image set (.tar.zst) you built before. It is checked against its manifest.json.</string>
+    <string name="oneios_image_choice_file_line">An image set (.tar.zst) you built before, checked against its manifest.json. Or the iKernel iOS root (the .tar.zst of ikernel-root): it is put in place with a new, empty iOS data disk.</string>
     <!-- The steps on iOS 27's page while something is missing (OneiosActivity.stepper). -->
     <string name="oneios_steps_title">Set up iOS 27: what is left</string>
     <string name="oneios_step_numbered">%1$d. %2$s</string>
@@ -169,7 +169,7 @@
     <string name="oneios_image_none">This phone makes it from Apple\'s firmware (Make iOS image). OneOS never ships Apple\'s files.</string>
     <string name="oneios_image_details">Image format %1$s · the runtime boots format %2$s</string>
     <string name="oneios_image_file">Use an image set I have</string>
-    <string name="oneios_image_file_line">An image set (.tar.zst) you built before. It is checked against its manifest.json.</string>
+    <string name="oneios_image_file_line">An image set (.tar.zst) you built before, checked against its manifest.json. Or the iKernel iOS root (the .tar.zst of ikernel-root): it is put in place with a new, empty iOS data disk.</string>
     <string name="oneios_kernel">Phone-built kernel</string>
     <string name="oneios_kernel_title">Kernel %1$s</string>
     <string name="oneios_kernel_none">The staged runtime carries no kernel. With a runtime that does, this phone updates kernel.kc itself, with no PC.</string>

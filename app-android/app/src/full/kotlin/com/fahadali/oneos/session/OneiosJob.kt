@@ -548,6 +548,8 @@ object OneiosJob : BackgroundJob<OneiosJob.State>(State(), "oneos-oneios") {
     fun importFile(ctx: Context, kind: OneiosKind, uri: Uri) = job(
         ctx, Phase.STAGING, if (kind == OneiosKind.RUNTIME) OneiosFlow.Job.IMPORT_RUNTIME else OneiosFlow.Job.IMPORT_IMAGE, "Reading the file…",
     ) { app ->
+        // The same button takes the iKernel iOS root (the .tar.zst of ikernel-root, no manifest.json).
+        if (kind == OneiosKind.IMAGE && isIkernelRoot(app, uri)) return@job ikernelRootNow(app, uri)
         val m = stage(app, kind) {
             app.contentResolver.openInputStream(uri) ?: throw Failed("the picked file cannot be opened")
         }
@@ -560,6 +562,78 @@ object OneiosJob : BackgroundJob<OneiosJob.State>(State(), "oneos-oneios") {
             }
             OneiosKind.IMAGE -> "iOS ${m.version}${m.build?.let { " ($it)" }.orEmpty()} image set is staged: ${m.files.size} files, ${Units.bytes(m.bytes)}."
         }
+    }
+
+    /**
+     * The iOS root iKernel runs from: the `.tar.zst` of `ikernel-root` the user picked (made on a server by the
+     * OneiOS repo's scripts/ikernel-root/server-make-root.sh). This app unpacks the zstd and feeds the plain tar to
+     * root's `ikroot`, which puts it in place over any root there and formats a fresh data disk with the staged
+     * runtime's ikernel. The bar counts the picked file's bytes. Picked with "Use an image set I have" ([importFile]).
+     */
+    private fun ikernelRootNow(app: Context, uri: Uri): String {
+        // Puts the pinned root script in place first (status installs it), as every import does.
+        must(root(app, OneiosRoot.Verb.STATUS))
+        val total = runCatching {
+            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            }
+        }.getOrNull() ?: -1L
+        var lastStep: String? = null
+        val r = root(
+            app, OneiosRoot.Verb.IKROOT, listOf("replace"),
+            RootShell.Feed { out ->
+                val raw = app.contentResolver.openInputStream(uri) ?: throw Failed("the picked file cannot be opened")
+                var done = 0L
+                val counted = object : java.io.FilterInputStream(raw) {
+                    override fun read(): Int = super.read().also { if (it >= 0) count(1) }
+                    override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count(it.toLong()) }
+                    private fun count(n: Long) {
+                        done += n
+                        if (total > 0) bytes(done, total)
+                    }
+                }
+                step("Unpacking the iOS root")
+                tar(counted).use { it.copyTo(out, 1 shl 20) }
+                if (total > 0) bytes(total, total, force = true)
+            },
+            // newfs_apfs and the move can be quiet for a while after the last byte.
+            silenceMs = 60 * 60_000L,
+            onLine = { reply ->
+                val s = reply.steps.lastOrNull()
+                if (s != null && s != lastStep) {
+                    lastStep = s
+                    step(s)
+                }
+            },
+        )
+        must(r)
+        return "The iOS root for iKernel is in place, and a new iOS data disk is formatted."
+    }
+
+    /**
+     * Whether the picked .tar.zst is the iKernel iOS root: its first tar entry is `ikernel-root/...` (as
+     * `tar -C oneios-root -cf - ikernel-root` packs it), never an image set's `manifest.json` or its files.
+     */
+    private fun isIkernelRoot(app: Context, uri: Uri): Boolean {
+        val head = ByteArray(512)
+        val n = (app.contentResolver.openInputStream(uri) ?: return false).use { raw ->
+            runCatching {
+                tar(raw).use { z ->
+                    var got = 0
+                    while (got < head.size) {
+                        val k = z.read(head, got, head.size - got)
+                        if (k < 0) break
+                        got += k
+                    }
+                    got
+                }
+            }.getOrDefault(0)
+        }
+        if (n < 512) return false
+        fun field(from: Int, len: Int) = String(head, from, len, Charsets.UTF_8).substringBefore('\u0000')
+        val prefix = if (String(head, 257, 5, Charsets.US_ASCII) == "ustar") field(345, 155) else ""
+        val name = (if (prefix.isEmpty()) field(0, 100) else "$prefix/${field(0, 100)}").removePrefix("./")
+        return name == "ikernel-root" || name.startsWith("ikernel-root/")
     }
 
     /**
