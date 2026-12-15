@@ -37,7 +37,8 @@ object OneiosAuto {
         tried += OneiosSteps.autoKey(what, input, latest)
         when (what) {
             OneiosSteps.Auto.ACTIVATE -> input.tool.builtKc?.let { OneiosJob.activateKernel(app, it) }
-            OneiosSteps.Auto.UPDATE_RUNTIME -> OneiosJob.downloadRuntime(app, null)
+            // yoro1836's build: never replace the staged runtime by itself (it comes from "I have the file").
+            OneiosSteps.Auto.UPDATE_RUNTIME -> Unit
             OneiosSteps.Auto.UPDATE_KERNEL -> OneiosToolJob.run(app, OneiosToolJob.Flow.KERNEL)
             OneiosSteps.Auto.CHECK_RUNTIME, OneiosSteps.Auto.NONE -> Unit
         }

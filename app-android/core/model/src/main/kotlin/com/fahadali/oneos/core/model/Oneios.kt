@@ -731,7 +731,8 @@ data class OneiosRelease(
  * with `<that name>.sha256` beside it. The latest release, or a pinned tag.
  */
 object OneiosReleases {
-    const val REPO = "akshaynexus/OneiOS"
+    /** yoro1836's build: runtime and app updates come only from yoro1836's fork, never upstream's releases. */
+    const val REPO = "yoro1836/OneiOS"
     const val PAGE_URL = "https://github.com/$REPO/releases"
     const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     private const val DOWNLOAD_PREFIX = "https://github.com/$REPO/releases/download/"
