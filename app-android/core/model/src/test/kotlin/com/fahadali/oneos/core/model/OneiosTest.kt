@@ -74,6 +74,7 @@ class OneiosTest {
         val offered = setOf(
             Profiles.ID_S_ULTRA_8650, Profiles.ID_S_ULTRA_8750, Profiles.ID_S_PLUS_8750, Profiles.ID_S_8750, Profiles.ID_S_8550, Profiles.ID_S_ULTRA_8850,
             Profiles.ID_S_8850, Profiles.ID_S_8850_JP, Profiles.ID_S_9965, Profiles.ID_A56, Profiles.ID_A55,
+            Profiles.ID_S_9945, Profiles.ID_S_PLUS_9945, // yoro1836's build: the Galaxy S24 / S24+ (Exynos)
         )
         for (p in Profiles.BUILT_IN) {
             assertEquals(p.id, p.id in offered, OneiosSystem.offeredOn(p))
@@ -84,6 +85,7 @@ class OneiosTest {
         assertEquals("SM-S928", Profiles.S_ULTRA_8650.modelPrefix)
         assertTrue(OneiosSystem.offeredOn("SM-S928B", "e3q", "SM8650"))
         assertTrue(OneiosSystem.offeredOn("SM-S928U1", "e3q", "SM8650"))
+        assertTrue(OneiosSystem.offeredOn("SM-S921N", "e1s", "s5e9945"))
         // The Galaxy S26 (base), on its three profiles only (burugou05-wq/OneOS d8d58e64): offered, untested here.
         assertTrue(OneiosSystem.offeredOn("SM-S942B", "m1q", "SM8850"))
         assertTrue(OneiosSystem.offeredOn("SC-51G", "m1q", "SM8850"))
