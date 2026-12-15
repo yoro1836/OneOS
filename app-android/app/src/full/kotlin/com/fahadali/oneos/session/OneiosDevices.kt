@@ -76,7 +76,14 @@ object OneiosDevices {
         val a = app.applicationContext
         val now = System.currentTimeMillis()
         val age = OneiosHostDevices.loadCache(dir(a))?.second ?: 0
-        if (!force && (now < nextTryAt || now - age < FETCH_EVERY_MS)) return
+        if (!force && (now < nextTryAt || now - age < FETCH_EVERY_MS)) {
+            // Not due: still publish the cached and staged copies once, so the screens see them after a restart.
+            if (state.devices == null && !running) {
+                running = true
+                Thread({ publish(a); running = false }, "oneos-devices-load").start()
+            }
+            return
+        }
         running = true
         Thread({
             val text = OneiosHostDevices.fetch()

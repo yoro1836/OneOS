@@ -78,6 +78,9 @@ object OneiosSystem {
         Profiles.ID_S_8850,
         Profiles.ID_S_8850_JP,
         Profiles.ID_S_9965,
+        // yoro1836's build: the Galaxy S24 / S24+ (Exynos 2400), the galaxy-s24-exynos host row of yoro1836/OneiOS.
+        Profiles.ID_S_9945,
+        Profiles.ID_S_PLUS_9945,
         Profiles.ID_A56,
         Profiles.ID_A55,
     )
