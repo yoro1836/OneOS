@@ -29,7 +29,23 @@ if [ -S "${STAGE}/crosvm.sock" ]; then
 fi
 
 # Guest RAM: pKVM pins every guest page, so leave room for One UI.
-AVAIL=$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo)
+# Make that room first (FREE_RAM_FIRST=1): kill background apps, drop caches, push cold pages to
+# zram, then measure. Measuring with One UI's apps still resident left too little for iOS.
+mem_avail() { awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo; }
+if [ "${FREE_RAM_FIRST:-1}" = "1" ]; then
+    BEFORE=$(mem_avail)
+    am kill-all >/dev/null 2>&1 || true
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    WANT=$(( HOST_RESERVE_MIB + MAX_MEM_MIB - $(mem_avail) ))
+    if [ "${WANT}" -gt 0 ] && [ -w /sys/fs/cgroup/memory.reclaim ]; then
+        echo "${WANT}M" > /sys/fs/cgroup/memory.reclaim 2>/dev/null || true
+    fi
+    echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true
+    sleep 2
+    echo "==> Freed RAM for iOS: ${BEFORE} -> $(mem_avail) MiB available"
+fi
+AVAIL=$(mem_avail)
 if [ "${MEM_MIB}" = "0" ]; then
     MEM_MIB=$(( ((AVAIL - HOST_RESERVE_MIB) / 64) * 64 ))
     [ "${MEM_MIB}" -gt "${MAX_MEM_MIB}" ] && MEM_MIB="${MAX_MEM_MIB}"

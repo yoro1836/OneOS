@@ -9,25 +9,33 @@ VNC_PORT="${VNC_PORT:-5900}"
 SWITCH_MODE="${SWITCH_MODE:-fast}"
 WAIT_DISPLAY="${WAIT_DISPLAY:-1}"
 KEEP_VM="${KEEP_VM:-0}"
+# BOOT_VM=1: no VM yet. Take One UI down first (apps frozen, SurfaceFlinger and the composer
+# stopped), then run run-s24.sh, so the guest RAM is measured with One UI out of the way.
+BOOT_VM="${BOOT_VM:-0}"
 case "${SWITCH_MODE}" in fast|freeze|full) ;; *) echo "ERROR: bad SWITCH_MODE ${SWITCH_MODE}"; exit 2 ;; esac
 FROZEN_PIDS=""
 ORIG_SWAPPINESS="$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 100)"
 
 [ -x "${STAGE}/oneos-ios-drm" ] || { echo "ERROR: ${STAGE}/oneos-ios-drm missing (reinstall the module)"; exit 1; }
-[ -f "${STAGE}/crosvm.pid" ] && kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null || { echo "ERROR: no running VM (start iOS first)"; exit 1; }
+vm_up() { [ -f "${STAGE}/crosvm.pid" ] && kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null; }
+vm_up || [ "${BOOT_VM}" = "1" ] || { echo "ERROR: no running VM (start iOS first)"; exit 1; }
+[ "${BOOT_VM}" = "1" ] && vm_up && BOOT_VM=0
 
-if [ "${WAIT_DISPLAY}" = "1" ]; then
+wait_display() {
+    [ "${WAIT_DISPLAY}" = "1" ] || return 0
     echo "==> Waiting for the VM's screen on 127.0.0.1:${VNC_PORT} ..."
     ok=0
-    for i in $(seq 1 60); do
+    for i in $(seq 1 "$1"); do
         if grep -Eq "panic\\(|Kernel data abort" "${STAGE}/logs/sbsa.log" "${STAGE}/logs/console.log" 2>/dev/null; then
             echo "ERROR: the guest panicked; panel left to One UI. See ${STAGE}/logs/sbsa.log"; exit 10
         fi
+        vm_up || { echo "ERROR: the VM exited; see ${STAGE}/logs/crosvm.log"; exit 11; }
         if grep -qiE ":$(printf '%04X' "${VNC_PORT}") 00000000:0000 0A" /proc/net/tcp 2>/dev/null; then ok=1; break; fi
         sleep 1
     done
     [ "$ok" = "1" ] || { echo "ERROR: VNC screen never came up; panel left to One UI"; exit 20; }
-fi
+}
+[ "${BOOT_VM}" = "0" ] && wait_display 60
 
 # Samsung Exynos composer: take the name from init, never guess.
 COMPOSER_SVC=""
@@ -53,7 +61,7 @@ restore_oneui() {
 }
 trap restore_oneui EXIT INT TERM
 
-if [ "${SWITCH_MODE}" = "freeze" ] || [ "${SWITCH_MODE}" = "full" ]; then
+if [ "${BOOT_VM}" = "1" ] || [ "${SWITCH_MODE}" = "freeze" ] || [ "${SWITCH_MODE}" = "full" ]; then
     am kill-all 2>/dev/null || true
     FROZEN_PIDS="$(ps -A -o PID,USER,NAME | awk '
         NR==1 { next }
@@ -79,6 +87,12 @@ fi
 
 # Samsung touch controller stays on when the composer is gone (same sysfs as S25).
 [ -w /sys/class/sec/tsp/enabled ] && echo 2,1 > /sys/class/sec/tsp/enabled 2>/dev/null || true
+
+if [ "${BOOT_VM}" = "1" ]; then
+    echo "==> One UI is down; booting iOS..."
+    sh "${STAGE}/run-s24.sh" || { echo "ERROR: iOS did not start (see above)"; exit 40; }
+    wait_display 180
+fi
 
 echo "==> Drawing the iOS screen on the panel (hold Vol+ and Vol- 1.5 s to return)..."
 "${STAGE}/oneos-ios-drm" --host 127.0.0.1 --port "${VNC_PORT}" --drm /dev/dri/card0 &

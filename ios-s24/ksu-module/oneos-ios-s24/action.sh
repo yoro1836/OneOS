@@ -63,14 +63,15 @@ if [ -n "${MISSING}" ]; then
     exit 4
 fi
 
-# 4. Boot (unless iOS is already running), then take the panel.
+# 4. Take One UI down first, then boot (so the guest RAM is measured with One UI out of the
+#    way), then hand iOS the panel. All of it runs detached in switch-s24.sh.
 if [ "${VM_UP}" = "0" ]; then
-    echo "iOS 부팅 중..."
-    sh "${STAGE}/run-s24.sh" || { echo "ERROR: 부팅 실패, logs/crosvm.log 확인"; exit 5; }
+    echo "원 UI를 내리고 iOS 부팅 중... 화면이 한동안 꺼져 있음."
+    echo "부팅이 실패하면 원 UI로 돌아옴. 이유는 logs/switch.log"
 else
     echo "iOS가 이미 켜져 있음: 화면만 다시 넘김."
 fi
-echo "곧 원 UI가 꺼지고 iOS가 화면에 뜸. 돌아오기: Vol+ 와 Vol- 를 1.5초."
-WAIT_DISPLAY=1 nohup setsid sh "${STAGE}/switch-s24.sh" > "${STAGE}/logs/switch.log" 2>&1 < /dev/null &
+echo "돌아오기: Vol+ 와 Vol- 를 1.5초."
+BOOT_VM=1 WAIT_DISPLAY=1 nohup setsid sh "${STAGE}/switch-s24.sh" > "${STAGE}/logs/switch.log" 2>&1 < /dev/null &
 sleep 2
 exit 0
