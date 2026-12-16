@@ -145,6 +145,13 @@ ensure_unixnu_submodules() {
     git -C "${ux}" submodule update --init --depth 1
 }
 
+# The kernel's HID driver source comes from OneiOS's reference list, not kernel/fetch.sh.
+ensure_hid_input() {
+    [ -f "${WORK}/external/NativeHidInput/NativeHidInput.cpp" ] && return 0
+    echo "==> Fetching NativeHidInput (scripts/setup/get-references.sh)..."
+    (cd "${WORK}" && bash scripts/setup/get-references.sh NativeHidInput)
+}
+
 stage_fetch() {
     echo "==> [1/8 fetch] Cloning pinned OneiOS (${ONEIOS_COMMIT:0:12}) & applying Gunyah patches..."
     if [ ! -d "${WORK}/.git" ]; then
@@ -166,6 +173,7 @@ stage_fetch() {
     (cd "${WORK}" && bash kernel/fetch.sh)
     # kernel/fetch.sh clones without submodules; VerifiedRoot (policies) and the kernel's kits/drivers are submodules.
     ensure_unixnu_submodules
+    ensure_hid_input
     if [ -d "${WORK}/external/UniXNU-droidvm/.git" ]; then
         git -C "${WORK}/external/UniXNU-droidvm" checkout -- .
         for p in "${REPO}/ios/patches/unixnu-droidvm"/*.patch; do
@@ -233,6 +241,7 @@ stage_kernel() {
                 fi
             done
         fi
+        ensure_hid_input
         # Prepare toolchain first so /usr/bin shims exist inside the container
         bash kernel/linux/setup-toolchain.sh
         bash kernel/linux/unixnu-layout.sh
