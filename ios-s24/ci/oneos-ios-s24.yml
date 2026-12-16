@@ -62,12 +62,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch OneiOS bridges source only (no SDK, no Apple files)
+      - name: Fetch OneiOS runtime source only (bridges need its Cargo workspace; no SDK, no Apple files)
         run: |
           . ios/VERSIONS.env
           mkdir -p out/ios/src
           git clone --filter=blob:none --no-checkout "${ONEIOS_URL}" out/ios/src/OneiOS
-          git -C out/ios/src/OneiOS sparse-checkout set --no-cone /runtime/bridges/
+          git -C out/ios/src/OneiOS sparse-checkout set --no-cone /runtime/
           git -C out/ios/src/OneiOS fetch --depth 1 origin "${ONEIOS_COMMIT}"
           git -C out/ios/src/OneiOS checkout --detach "${ONEIOS_COMMIT}"
       - name: Build oneos-hw-bridge (upstream, unchanged)
