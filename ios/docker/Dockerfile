@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-# Reproducible Linux x86_64 builder for OneOS iOS (Native-EL1 virtio XNU + oneios-gunyah + oneios-tool).
+# Reproducible Linux builder for OneOS iOS (Native-EL1 virtio XNU + oneios-gunyah + oneios-tool).
+# x86_64 hosts: unchanged from upstream (NDK r28c).
+# arm64 hosts (S24 fork, e.g. an Ampere server): Google's own Linux arm64 NDK, r31 beta 1, which is
+# the first NDK with an arm64 Linux host (an early release; r28c has no arm64 host). Its toolchain
+# folder is linked as prebuilt/linux-x86_64 so the build scripts find it under the usual name.
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -38,14 +42,31 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --
     && rustup target add aarch64-linux-android aarch64-unknown-none \
     && rustup component add rustfmt clippy
 
-# Install Android NDK r28c (28.2.13676358) matching OneiOS docs/building.md
+# Install Android NDK: r28c (28.2.13676358) on x86_64, matching OneiOS docs/building.md;
+# r31 beta 1 (31.0.16996043-beta1) on arm64, the first release with a Linux arm64 host.
 ENV ANDROID_NDK_HOME=/opt/android-ndk \
     NDK=/opt/android-ndk
 
-RUN curl -fsSL https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o /tmp/ndk.zip \
-    && unzip -q /tmp/ndk.zip -d /opt \
-    && mv /opt/android-ndk-r28c /opt/android-ndk \
-    && rm -f /tmp/ndk.zip
+RUN set -e; \
+    case "$(uname -m)" in \
+    x86_64) \
+        curl -fsSL https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o /tmp/ndk.zip \
+        && unzip -q /tmp/ndk.zip -d /opt \
+        && mv /opt/android-ndk-r28c /opt/android-ndk ;; \
+    aarch64) \
+        curl -fsSL https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip -o /tmp/ndk.zip \
+        && echo "be1d2d5505fcee614bb81e43b77abf06b8751be3  /tmp/ndk.zip" | sha1sum -c - \
+        && mkdir -p /tmp/ndk-x && unzip -q /tmp/ndk.zip -d /tmp/ndk-x \
+        && mv /tmp/ndk-x/android-ndk-* /opt/android-ndk && rmdir /tmp/ndk-x \
+        && host="$(ls /opt/android-ndk/toolchains/llvm/prebuilt/)" \
+        && echo "NDK prebuilt host folder: ${host}" \
+        && if [ "${host}" != "linux-x86_64" ]; then \
+               ln -s "${host}" /opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64; \
+           fi \
+        && /opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version ;; \
+    *) echo "unsupported host $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    rm -f /tmp/ndk.zip
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libbsd-dev lsb-release wget gnupg software-properties-common \
@@ -61,6 +82,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Components for iOS userland Metal plugin (Turnip + metal2vulkan-rt + ld64-tapi)
 RUN apt-get update && apt-get install -y --no-install-recommends patchelf glslang-tools \
+    && if [ "$(uname -m)" = aarch64 ]; then apt-get install -y --no-install-recommends glslc; fi \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --no-cache-dir --break-system-packages 'meson==1.12.1' \
     && for tool in llvm-as llvm-dis opt llc; do \
@@ -76,9 +98,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends patchelf glslan
 # - Rust 1.85.1 + aarch64-linux-android + aarch64-unknown-none-softfloat + libclang-dev (crosvm + droidvm-shim)
 # - gcc-aarch64-linux-gnu + nasm + acpica-tools (edk2-gunyah, UniXNU.efi, DarwinBoot.efi)
 # - dosfstools + mtools + openssl + bc + cpio (FAT32 UEFI boot disk & VerifiedRoot signing)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        libclang-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+RUN apt-get update \
+    && if [ "$(uname -m)" = aarch64 ]; then CROSS="gcc g++"; else CROSS="gcc-aarch64-linux-gnu g++-aarch64-linux-gnu"; fi \
+    && apt-get install -y --no-install-recommends \
+        libclang-dev ${CROSS} \
         nasm acpica-tools dosfstools mtools openssl bc cpio \
+    && command -v aarch64-linux-gnu-gcc && command -v aarch64-linux-gnu-g++ \
     && rm -rf /var/lib/apt/lists/* \
     && rustup toolchain install 1.85.1 --profile minimal \
         --target aarch64-linux-android \

@@ -12,7 +12,7 @@ name: oneos-ios-s24
 on:
   workflow_dispatch:
   push:
-    paths: [".github/workflows/oneos-ios-s24.yml", "ios-s24/**", "ios/crosvm/**", "ios/display/**", "ios/hw/**", "ios/VERSIONS.env"]
+    paths: [".github/workflows/oneos-ios-s24.yml", "ios-s24/**", "ios/crosvm/**", "ios/display/**", "ios/hw/**", "ios/docker/**", "ios/scripts/**", "ios/VERSIONS.env"]
 
 permissions:
   contents: read
@@ -77,6 +77,52 @@ jobs:
           name: oneos-hw-bridge
           path: out/ios/hw/oneos-hw-bridge
           if-no-files-found: error
+
+  # The image builder on a native arm64 Linux host (the owner's Oracle Cloud Ampere A1 server).
+  # It builds ios/docker/Dockerfile on arm64 (NDK r31 beta 1, the first NDK with an arm64 Linux host)
+  # and runs the open-source parts of the image build in it. It fetches no IPSW, no iOS SDK and no
+  # Apple firmware, and uploads nothing: it only shows that the builder works on arm64.
+  builder-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the builder image natively on arm64
+        run: |
+          uname -m; getconf PAGESIZE
+          docker build -t oneos-ios-builder:24.04 -f ios/docker/Dockerfile ios/docker
+      - name: NDK r31 arm64 host check
+        run: |
+          docker run --rm oneos-ios-builder:24.04 bash -c '
+            set -e
+            P=/opt/android-ndk/toolchains/llvm/prebuilt
+            ls -la "$P"
+            file -L "$P/linux-x86_64/bin/clang"
+            n=$(find -L "$P/linux-x86_64/bin" -maxdepth 1 -type f -exec file {} + | grep -c "x86-64" || true)
+            echo "x86-64 binaries left in the NDK bin folder: $n"
+            find -L "$P/linux-x86_64/bin" -maxdepth 1 -type f -exec file {} + | grep "x86-64" | head -20 || true
+            echo "int main(void){return 0;}" > /tmp/t.c
+            "$P/linux-x86_64/bin/aarch64-linux-android30-clang" -o /tmp/t /tmp/t.c && file /tmp/t
+            glslc --version | head -1
+            aarch64-linux-gnu-gcc --version | head -1'
+      - name: oneos-ios-drm on arm64
+        run: bash ios/display/build.sh --docker
+      - name: edk2-gunyah firmware on arm64
+        run: bash ios/scripts/build-edk2-gunyah.sh --docker
+      - name: UEFI loaders (UniXNU.efi, DarwinBoot.efi) on arm64
+        run: bash ios/scripts/build-uefi-loaders.sh --docker
+      - name: XNU Linux toolchain (cctools-port, ld64, mig) on arm64, OneiOS kernel/ source only
+        run: |
+          . ios/VERSIONS.env
+          mkdir -p out/ios/src
+          git clone --filter=blob:none --no-checkout "${ONEIOS_URL}" out/ios/src/OneiOS
+          git -C out/ios/src/OneiOS sparse-checkout set --no-cone /kernel/ /scripts/lib/
+          git -C out/ios/src/OneiOS fetch --depth 1 origin "${ONEIOS_COMMIT}"
+          git -C out/ios/src/OneiOS checkout --detach "${ONEIOS_COMMIT}"
+          docker run --rm -v "$PWD/out/ios/src/OneiOS:/work" -w /work oneos-ios-builder:24.04 \
+            bash -c 'bash kernel/linux/setup-toolchain.sh && file out/toolchain/cctools/bin/ld && out/toolchain/cctools/bin/ld -v 2>&1 | head -3'
+      - name: Sizes
+        if: always()
+        run: ls -la out/ios/display out/ios/edk2 out/ios/efi/build/Build/Out/AARCH64-RELEASE 2>/dev/null || true
 
   ksu-module:
     needs: [crosvm, display-firmware-probe, hw-bridge]

@@ -21,8 +21,10 @@ crisazas/OneOS `ios` 브랜치(S25, Gunyah)를 S24(SM-S921x, 잠긴 부트로더
 - `crosvm/patches-optional/`: pKVM이 거부하는 메모리 슬롯을 로그로 설명하는 진단 패치(기본 미적용).
 - `scripts/`: PC에서 adb로 같은 일을 하는 스크립트(선택). `boot-s24-kvm.sh`는 기본으로 패널 장악,
   `--vnc`는 디버그용. `run-pacprobe-kvm.sh`는 PAC 확인.
+- `server/build-images.sh`: 내 서버(arm64 A1 또는 x86_64)에서 iOS 이미지를 한 줄로 만드는 스크립트.
 - `.github/workflows/oneos-ios-s24.yml` (원본은 `ci/oneos-ios-s24.yml`): GitHub Actions.
-  마지막 job이 KernelSU 모듈을 묶음. Apple 파일은 받지도 만들지도 않음.
+  마지막 job이 KernelSU 모듈을 묶음. `builder-arm64` job은 arm64 러너에서 빌더 이미지와 오픈소스 부분을
+  빌드해서 arm64 서버에서 되는지 확인만 함. Apple 파일은 받지도 만들지도 않음.
 
 부팅은 OneOS 방식: 원 UI의 SurfaceFlinger와 composer를 멈추고 iOS를 패널에 바로 그림.
 GPU가 붙기 전까지는 crosvm simplefb 화면을 127.0.0.1 전용 내부 소켓으로 받아 upstream
@@ -39,11 +41,29 @@ GPU가 붙기 전까지는 crosvm simplefb 화면을 127.0.0.1 전용 내부 소
    USB 파일 전송으로 내장 저장소 `Download/oneos-ios/` 폴더에 복사. 다음 Action 때 자동으로 옮겨짐.
 4. **부팅**: Action을 다시 누르면 원 UI가 꺼지고 iOS가 패널에 뜸. 돌아오기는 Vol+ Vol- 1.5초.
 
-## PC가 아직 필요한 것
-- iOS 이미지와 부트 디스크 만들기: upstream `ios/scripts/build-oneios.sh --stage all`.
-  IPSW와 커널캐시 같은 Apple 파일이 들어가서 CI에는 둘 수 없고, 본인 PC에서만 만들어야 함.
-  XNU와 펌웨어는 S24용으로 바꿀 게 없음.
-- 그 외 빌드는 전부 CI가 함.
+## iOS 이미지 만들기 (내 서버에서, 한 줄)
+iOS 이미지 5개(os.img, systemos.img, app.img, data.seed, droidvm-disk.img)는 Apple 파일이 들어가서
+CI에서는 못 만들고 내 서버나 PC에서만 만듦. arm64 서버(Oracle Cloud Ampere A1 등)와 x86_64 모두 됨.
+
+1. 서버에 SSH로 들어가서 이 한 줄만 실행:
+   ```
+   bash <(curl -fsSL https://raw.githubusercontent.com/yoro1836/OneOS/oneos/ios-s24/server/build-images.sh)
+   ```
+   - 아키텍처, 페이지 크기, 디스크(약 60 GB), Docker를 확인하고, Docker나 git이 없으면 설치할지 물어봄.
+   - `~/oneos-ios-s24`에 이 브랜치를 받고, 빌드를 백그라운드로 돌림. SSH 창을 닫아도 계속 돎.
+   - 빌드가 Apple 서버에서 iOS 27.0.1(24A446) IPSW 중 필요한 13개 파일(약 10.6 GiB)만 받아서 서버에만 둠.
+2. 같은 줄을 다시 치면 진행 상황(로그 끝부분)이 나오고, 끝나면 결과가 나옴.
+3. 끝나면 `~/oneos-ios-images`의 5개 파일을 폰의 `Download/oneos-ios` 폴더로 옮기고 모듈의 Action을 누름.
+
+arm64 서버에서 알아둘 것:
+- arm64 리눅스용 NDK는 r31 beta 1이 처음이고, 구글이 초기(알파) 단계라고 함. x86_64는 원래대로 r28c.
+- 페이지가 4 KiB가 아닌 커널(Oracle Linux UEK 같은 64 KiB)에서는 NDK 문제가 알려져 있어서
+  Ubuntu 24.04 이미지를 권장함. 스크립트가 경고를 띄움.
+- 예전에 받아 둔 `ikernel-root`(iOS 27.2.1에서 풀어낸 파일 트리)는 이 빌드에 못 씀.
+  이 빌드는 27.0.1(24A446)에 맞춰 고정돼 있고, APFS 이미지와 trust cache를 원본 dmg에서 직접 만들기 때문.
+- 업스트림에서 바꾼 파일은 `ios/docker/Dockerfile` 하나뿐(arm64일 때 NDK r31, glslc, 네이티브 gcc).
+
+그 외 빌드는 전부 CI가 함.
 
 ## 아직 안 된 것
 Xclipse GPU(`docs/gpu-xclipse.ko.md`), 모션 센서(Exynos 센서 허브), Wi-Fi 브리지, 자동 시작 모듈,
