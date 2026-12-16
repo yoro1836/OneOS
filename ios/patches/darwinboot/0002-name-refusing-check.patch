@@ -1,0 +1,96 @@
+From: OneOS <oneos@local>
+Subject: [PATCH] DarwinBoot: name the check that refuses the boot
+
+The loader prints only "boot refused: Compromised Data" for about a dozen
+different checks. Print the source line of the check that refused, the
+window, memory limit and video memory it was given, which side files
+(.trustcache, .gpuaddon, .vroot) it found, and the status of the boot
+video (GOP) check.
+
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index feef889..ac31278 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -44,6 +44,9 @@ VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Memory, UINT64 Size,
+ 
+ #define READ_SYSREG(Name)  ({ UINT64 Value_; __asm__ volatile ("mrs %0, " #Name : "=r" (Value_)); Value_; })
+ 
++// OneOS S24: say which check refused the boot (the refusal line alone does not).
++#define DB_WHY()  Print (L"DARWINBOOT: refused by the check at DarwinBoot.c:%d\n", __LINE__)
++
+ STATIC UINT32 U32 (CONST VOID *P) { return ReadUnaligned32 ((CONST UINT32 *)P); }
+ STATIC UINT64 U64 (CONST VOID *P) { return ReadUnaligned64 ((CONST UINT64 *)P); }
+ 
+@@ -786,15 +789,15 @@ Boot (
+   WindowSize = 0;
+   MemoryLimit = 0;
+   KeepPacked = FALSE;
+-  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &MemoryLimit, VideoMemory, &KeepPacked) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &MemoryLimit, VideoMemory, &KeepPacked) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; DB_WHY (); goto Fail; }
++  if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; DB_WHY (); goto Fail; }
+   if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
+-  if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
++  if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; DB_WHY (); goto Fail; }
+   if (Request->Ramdisk != NULL) {
+     if ((RamdiskOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + RamdiskOffset) != 0) ||
+-        (U64 ((UINT8 *)Tree + RamdiskOffset + 8) != 0)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++        (U64 ((UINT8 *)Tree + RamdiskOffset + 8) != 0)) { Status = EFI_COMPROMISED_DATA; DB_WHY (); goto Fail; }
+   } else if (RamdiskOffset != MAX_UINTN) {
+-    Status = EFI_UNSUPPORTED;
++    Status = EFI_UNSUPPORTED; DB_WHY ();
+     goto Fail;
+   }
+   CopyMem (TreePath, Request->KernelPath, Length);
+@@ -804,11 +807,11 @@ Boot (
+   if (TrustCaches != NULL) {
+     if ((TrustCacheOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + TrustCacheOffset) != 0) ||
+         (U64 ((UINT8 *)Tree + TrustCacheOffset + 8) != 0) || !ValidTrustCaches (TrustCaches, TrustCacheSize)) {
+-      Status = EFI_COMPROMISED_DATA;
++      Status = EFI_COMPROMISED_DATA; DB_WHY ();
+       goto Fail;
+     }
+   } else if (TrustCacheOffset != MAX_UINTN) {
+-    Status = EFI_COMPROMISED_DATA;
++    Status = EFI_COMPROMISED_DATA; DB_WHY ();
+     goto Fail;
+   }
+   //
+@@ -822,11 +825,11 @@ Boot (
+   if (Addon != NULL) {
+     if ((AddonOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + AddonOffset) != 0) || (U64 ((UINT8 *)Tree + AddonOffset + 8) != 0) ||
+         (AddonSize < 24) || (CompareMem (Addon, "NGPUADD2", 8) != 0) || (U64 ((UINT8 *)Addon + 16) != AddonSize)) {
+-      Status = EFI_COMPROMISED_DATA;
++      Status = EFI_COMPROMISED_DATA; DB_WHY ();
+       goto Fail;
+     }
+   } else if (AddonOffset != MAX_UINTN) {
+-    Status = EFI_COMPROMISED_DATA;
++    Status = EFI_COMPROMISED_DATA; DB_WHY ();
+     goto Fail;
+   }
+   // Root hash tables live outside the kernel's coalesced constant segments.
+@@ -841,17 +844,19 @@ Boot (
+         (CompareMem (Policies, "VROOTB01", 8) != 0) || (U64 ((UINT8 *)Policies + 8) != 1) ||
+         (U64 ((UINT8 *)Policies + 16) == 0) || (U64 ((UINT8 *)Policies + 16) > 16) ||
+         (U64 ((UINT8 *)Policies + 24) != PolicySize)) {
+-      Status = EFI_COMPROMISED_DATA;
++      Status = EFI_COMPROMISED_DATA; DB_WHY ();
+       goto Fail;
+     }
+   } else if (PolicyOffset != MAX_UINTN) {
+-    Status = EFI_COMPROMISED_DATA;
++    Status = EFI_COMPROMISED_DATA; DB_WHY ();
+     goto Fail;
+   }
+   // The kernel's contiguous RAM must end before the reserved boot video image.
+-  if (VideoMemory[0] && (!MemoryLimit || MemoryLimit > VideoMemory[0])) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  Print (L"DARWINBOOT: window 0x%lx, memory limit 0x%lx, video memory 0x%lx+0x%lx, trustcache %a, gpuaddon %a, vroot %a\n",
++         (UINT64)WindowSize, MemoryLimit, VideoMemory[0], VideoMemory[1], TrustCaches ? "yes" : "no", Addon ? "yes" : "no", Policies ? "yes" : "no");
++  if (VideoMemory[0] && (!MemoryLimit || MemoryLimit > VideoMemory[0])) { Status = EFI_COMPROMISED_DATA; DB_WHY (); goto Fail; }
+   Status = ReadBootVideo (Video, VideoMemory, &VideoAllocated);
+-  if (EFI_ERROR (Status)) { goto Fail; }
++  if (EFI_ERROR (Status)) { Print (L"DARWINBOOT: boot video (GOP) refused: %r\n", Status); goto Fail; }
+   if (VideoAllocated) { MemoryLimit = MIN (MemoryLimit, VideoMemory[0]); }
+   Status = AllocateWindow (&Kernel, WindowSize, &Address);
+   if (EFI_ERROR (Status)) { goto Fail; }
