@@ -1,0 +1,58 @@
+# OneOS iOS → Galaxy S24 (Exynos 2400, pKVM)
+
+crisazas/OneOS `ios` 브랜치(S25, Gunyah)를 S24(SM-S921x, 잠긴 부트로더, 임시 루트, /dev/kvm)로
+옮기는 작업. 이 폴더는 OneOS 포크의 `ios/` 옆에 `ios-s24/`로 두는 구조이고, `ios/`는 건드리지 않음.
+
+가상화는 Droid-VM crosvm 그대로. 바뀌는 건 화면 장악(Exynos DRM), GPU(Xclipse, 아직),
+일부 브리지. 자세한 표는 `docs/port-inventory.ko.md`.
+
+## 들어 있는 것
+- `ksu-module/`: KernelSU 모듈. CI가 빌드한 crosvm, 펌웨어, `oneos-ios-drm`, 브리지, pacprobe를 담음.
+  Action 버튼 하나로 PAC 확인과 iOS 부팅을 함(터미널 필요 없음). 설정은 모듈 폴더의 `settings.conf`.
+- `device/run-s24.sh`, `device/switch-s24.sh`: 폰에서 도는 부팅 스크립트와 패널 장악 스크립트.
+  모듈과 PC 스크립트가 같은 파일을 씀.
+- `crosvm/build.sh`: upstream `ios/crosvm/build.sh`를 그대로 쓰되, 패치 폴더에 S24 패치 2개를 더하고
+  결과를 `out/ios-s24/`에 둠. CI(Docker)에서만 빌드.
+- `crosvm/patches/`
+  - `crosvm-s24-kms-exynos-video-mode.patch`: `--kms-display`를 Exynos(video mode DSI) 용으로.
+    표준 `OUT_FENCE_PTR`, 이중 버퍼, SDE 전용 속성 생략, 제로카피 대신 CPU 복사.
+  - `crosvm-s24-kms-external-composer.patch`: external 장악 때 Qualcomm composer 이름 대신
+    `CROSVM_KMS_COMPOSER`로 받은 Samsung composer 이름을 확인.
+- `crosvm/patches-optional/`: pKVM이 거부하는 메모리 슬롯을 로그로 설명하는 진단 패치(기본 미적용).
+- `scripts/`: PC에서 adb로 같은 일을 하는 스크립트(선택). `boot-s24-kvm.sh`는 기본으로 패널 장악,
+  `--vnc`는 디버그용. `run-pacprobe-kvm.sh`는 PAC 확인.
+- `.github/workflows/oneos-ios-s24.yml` (원본은 `ci/oneos-ios-s24.yml`): GitHub Actions.
+  마지막 job이 KernelSU 모듈을 묶음. Apple 파일은 받지도 만들지도 않음.
+
+부팅은 OneOS 방식: 원 UI의 SurfaceFlinger와 composer를 멈추고 iOS를 패널에 바로 그림.
+GPU가 붙기 전까지는 crosvm simplefb 화면을 127.0.0.1 전용 내부 소켓으로 받아 upstream
+`oneos-ios-drm`이 그림(upstream의 GPU 없는 경로와 같음). Vol+ Vol- 1.5초면 원 UI로 돌아오고
+기본은 iOS도 꺼짐(`KEEP_VM=1`이면 켜 둠).
+
+## 첫 실행 순서 (폰에서, 터미널 없이)
+1. **모듈 설치**: GitHub Actions 실행 결과에서 `oneos-ios-s24-ksu-module` 아티팩트(zip)를 받아
+   KernelSU 매니저 → 모듈 → 설치. 재부팅은 필요 없음.
+2. **PAC 확인**: 모듈의 Action 버튼을 처음 누르면 코어 0, 4, 7, 9에서 차례로 확인하고 결과를
+   그 화면에 보여줌(1~2분). 모두 `PACPROBE VERDICT usable`이어야 iOS가 돔. `midr=` 값도 같이 나옴.
+   다시 하려면 Action을 누르고 5초 안에 Vol-.
+3. **이미지 넣기**: 직접 만든 `os.img systemos.img app.img data.seed droidvm-disk.img`를
+   USB 파일 전송으로 내장 저장소 `Download/oneos-ios/` 폴더에 복사. 다음 Action 때 자동으로 옮겨짐.
+4. **부팅**: Action을 다시 누르면 원 UI가 꺼지고 iOS가 패널에 뜸. 돌아오기는 Vol+ Vol- 1.5초.
+
+## PC가 아직 필요한 것
+- iOS 이미지와 부트 디스크 만들기: upstream `ios/scripts/build-oneios.sh --stage all`.
+  IPSW와 커널캐시 같은 Apple 파일이 들어가서 CI에는 둘 수 없고, 본인 PC에서만 만들어야 함.
+  XNU와 펌웨어는 S24용으로 바꿀 게 없음.
+- 그 외 빌드는 전부 CI가 함.
+
+## 아직 안 된 것
+Xclipse GPU(`docs/gpu-xclipse.ko.md`), 모션 센서(Exynos 센서 허브), Wi-Fi 브리지, 자동 시작 모듈,
+오디오. GPU 없이 iOS는 CPU로 그려서 느림.
+
+## 크레딧과 라이선스
+upstream OneOS `ios/` (Apache-2.0)의 일부를 고친 것이고, 원작자 표기는 `ios/CREDITS.md`를 그대로 따름:
+OneOS (Fahad Ali Javed, crisazas `ios` 브랜치), OneiOS (akshaynexus 외), UniXNU / Droid-VM
+(crosvm, virglrenderer, edk2-gunyah, UniXNU-droidvm, gh-hugepage-reserve, gunyah_host_mod),
+metal2vulkan (steelbrain), Mesa, OneLineage (WeWaffles), Diabl0w.
+이 폴더의 파일은 Apache-2.0. crosvm 패치는 crosvm 라이선스(BSD-3-Clause)를 따름.
+**Apple 바이너리·IPSW·커널캐시·SDK는 여기에 없고, CI도 받지 않음.**

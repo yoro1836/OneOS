@@ -1,0 +1,6 @@
+id=oneos-ios-s24
+name=OneOS iOS for Galaxy S24 (pKVM)
+version=v0.1
+versionCode=1
+author=Yoro (S24 port) / crisazas (OneOS) / Droid-VM / OneiOS
+description=Press Action: 1st time checks PAC on pKVM, then boots iOS on the panel. Vol+ + Vol- (1.5s) returns to One UI. Put your own images in Download/oneos-ios.

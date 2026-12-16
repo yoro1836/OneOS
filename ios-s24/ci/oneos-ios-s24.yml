@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: Apache-2.0
+# GitHub Actions workflow for the S24 port (lives in .github/workflows/ on the oneos branch).
+# The last job packs everything into a KernelSU module: the artifact zip is the module zip.
+#
+# Builds only open-source, non-Apple pieces:
+#   crosvm (Droid-VM, + upstream OneOS patches, + 2 S24 patches), oneos-ios-drm,
+#   edk2-gunyah firmware, oneos-hw-bridge, pacprobe.bin.
+# It never fetches an IPSW, the iOS SDK, kexts or any Apple file, and never builds the boot
+# disk (it holds the prelinked kernelcache). Those stay on the owner's own PC, as upstream says.
+name: oneos-ios-s24
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/oneos-ios-s24.yml", "ios-s24/**", "ios/crosvm/**", "ios/display/**", "ios/hw/**", "ios/VERSIONS.env"]
+
+permissions:
+  contents: read
+
+jobs:
+  crosvm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+      - name: Build crosvm (Droid-VM + S24 patches)
+        run: bash ios-s24/crosvm/build.sh --docker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crosvm-android-arm64
+          path: out/ios-s24/crosvm/crosvm-android-arm64
+          if-no-files-found: error
+
+  display-firmware-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build oneos-ios-drm (upstream, unchanged)
+        run: bash ios/display/build.sh --docker
+      - name: Build edk2-gunyah firmware (upstream, unchanged; works on KVM)
+        run: bash ios/scripts/build-edk2-gunyah.sh --docker
+      - name: Build pacprobe.bin (UniXNU-droidvm tools/rig/pacprobe)
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang lld llvm
+          git clone --filter=blob:none --no-checkout https://github.com/Droid-VM/UniXNU-droidvm.git /tmp/ux
+          git -C /tmp/ux sparse-checkout set --no-cone /tools/rig/pacprobe/
+          git -C /tmp/ux checkout
+          bash /tmp/ux/tools/rig/pacprobe/build.sh
+          mkdir -p out/ios-s24/pacprobe
+          cp /tmp/ux/tools/rig/pacprobe/pacprobe.bin ios-s24/scripts/run-pacprobe-kvm.sh out/ios-s24/pacprobe/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: display-firmware-probe
+          path: |
+            out/ios/display/oneos-ios-drm
+            out/ios/edk2/*.fd
+            out/ios-s24/pacprobe/
+          if-no-files-found: error
+
+  hw-bridge:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch OneiOS bridges source only (no SDK, no Apple files)
+        run: |
+          . ios/VERSIONS.env
+          mkdir -p out/ios/src
+          git clone --filter=blob:none --no-checkout "${ONEIOS_URL}" out/ios/src/OneiOS
+          git -C out/ios/src/OneiOS sparse-checkout set --no-cone /runtime/bridges/
+          git -C out/ios/src/OneiOS fetch --depth 1 origin "${ONEIOS_COMMIT}"
+          git -C out/ios/src/OneiOS checkout --detach "${ONEIOS_COMMIT}"
+      - name: Build oneos-hw-bridge (upstream, unchanged)
+        run: bash ios/hw/build.sh --docker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oneos-hw-bridge
+          path: out/ios/hw/oneos-hw-bridge
+          if-no-files-found: error
+
+  ksu-module:
+    needs: [crosvm, display-firmware-probe, hw-bridge]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Assemble the KernelSU module (no images, no Apple files)
+        run: bash ios-s24/ksu-module/assemble.sh art out/ios-s24/ksu-module
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oneos-ios-s24-ksu-module
+          path: out/ios-s24/ksu-module/
+          if-no-files-found: error

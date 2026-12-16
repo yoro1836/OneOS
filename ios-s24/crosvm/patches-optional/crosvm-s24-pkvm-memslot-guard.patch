@@ -1,0 +1,42 @@
+diff --git a/hypervisor/src/kvm/mod.rs b/hypervisor/src/kvm/mod.rs
+index 90ab682..ed68d7e 100644
+--- a/hypervisor/src/kvm/mod.rs
++++ b/hypervisor/src/kvm/mod.rs
+@@ -118,6 +118,20 @@ unsafe fn set_user_memory_region(
+         use_2_variant = kvm.caps.user_memory_region2;
+     }
+ 
++    // OneOS S24 (Exynos 2400, kvm-arm.mode=protected): Samsung's pKVM answers EPERM to a memslot
++    // with KVM_MEM_READONLY or KVM_MEM_LOG_DIRTY_PAGES, even in an unprotected VM. With
++    // CROSVM_PKVM set (the S24 launcher sets it) refuse such a slot here and name it, instead of
++    // a bare EPERM from deep inside VM setup; without it, only explain a refusal after the fact.
++    let pkvm_flags = flags & (KVM_MEM_READONLY | KVM_MEM_LOG_DIRTY_PAGES);
++    if pkvm_flags != 0 && std::env::var_os("CROSVM_PKVM").is_some() {
++        error!(
++            "pKVM: memslot {} at {:#x} (+{:#x}) asks for read_only={} log_dirty={}; \
++             pKVM refuses both flags. Drop the read-only mapping / dirty logging for this region.",
++            slot, guest_addr, memory_size, read_only, log_dirty_pages
++        );
++        return Err(Error::new(libc::EPERM));
++    }
++
+     let ret = if use_2_variant {
+         let region2 = kvm_userspace_memory_region2 {
+             slot,
+@@ -144,7 +158,15 @@ unsafe fn set_user_memory_region(
+     if ret == 0 {
+         Ok(())
+     } else {
+-        errno_result()
++        let err = Error::last();
++        if pkvm_flags != 0 && err.errno() == libc::EPERM {
++            error!(
++                "memslot {} at {:#x} (+{:#x}) refused with EPERM: read_only={} log_dirty={}; \
++                 a pKVM host (kvm-arm.mode=protected) refuses both flags",
++                slot, guest_addr, memory_size, read_only, log_dirty_pages
++            );
++        }
++        Err(err)
+     }
+ }
+ 

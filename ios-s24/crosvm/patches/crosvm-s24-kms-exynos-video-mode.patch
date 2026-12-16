@@ -1,0 +1,270 @@
+diff --git a/gpu_display/src/gpu_display_kms.rs b/gpu_display/src/gpu_display_kms.rs
+index 5a53e58..2155278 100644
+--- a/gpu_display/src/gpu_display_kms.rs
++++ b/gpu_display/src/gpu_display_kms.rs
+@@ -4,7 +4,14 @@
+ 
+ //! Direct scanout on Qualcomm SDE command-mode panels. `output_fence` with offset 0
+ //! signals PP_DONE (the current frame's DMA read is complete). Neither page-flip
+-//! events nor connector RETIRE_FENCE have that meaning. Video-mode panels are rejected.
++//! events nor connector RETIRE_FENCE have that meaning.
++//!
++//! OneOS S24: Samsung Exynos DECON/DPU (`exynos-drm`, video-mode DSI panel) is driven too. It has
++//! no `output_fence`, so a CRTC without it is run through the standard `OUT_FENCE_PTR` (an s32
++//! sync_file that signals when the new frame is on screen). A video-mode panel keeps scanning the
++//! shown buffer every refresh, so there the CPU path double-buffers and guest dmabufs are not
++//! flipped directly (that would hand the guest its buffer back while it is still being read);
++//! `CROSVM_KMS_ZEROCOPY=1` turns direct flips back on for experiments.
+ use std::cell::RefCell;
+ use std::collections::BTreeMap;
+ use std::fs::{File, OpenOptions};
+@@ -338,14 +345,20 @@ impl Drop for Buffer {
+     }
+ }
+ struct CpuBuffer {
+-    file: File,
+     bytes: Vec<u8>,
+-    buffer: Rc<Buffer>,
++    // One dma-heap target per buffer that may be on screen. SDE command mode has the frame in
++    // panel RAM once PP_DONE fires, so one target is enough; a video-mode panel (Exynos) reads
++    // the shown target every refresh, so it gets two and they alternate.
++    targets: Vec<(File, Rc<Buffer>)>,
++    next: std::cell::Cell<usize>,
+ }
+ impl CpuBuffer {
+-    fn upload(&self) -> Result<()> {
+-        let fd = self.file.as_raw_fd();
+-        // SAFETY: mmap maps the complete allocation, which stays alive in self.file.
++    fn upload(&self) -> Result<Rc<Buffer>> {
++        let index = self.next.get();
++        self.next.set((index + 1) % self.targets.len());
++        let (file, buffer) = &self.targets[index];
++        let fd = file.as_raw_fd();
++        // SAFETY: mmap maps the complete allocation, which stays alive in the target's file.
+         let map = unsafe {
+             libc::mmap(
+                 std::ptr::null_mut(),
+@@ -376,7 +389,7 @@ impl CpuBuffer {
+             rc == 0 && finish == 0,
+             "DMA buffer CPU synchronization failed"
+         );
+-        Ok(())
++        Ok(buffer.clone())
+     }
+ }
+ 
+@@ -390,6 +403,9 @@ struct Device {
+     split: bool,
+     output_fence: u32,
+     output_offset: u32,
++    // Qualcomm SDE (`output_fence` + `output_fence_offset`, command mode). False: a standard
++    // atomic CRTC with OUT_FENCE_PTR and a video-mode panel (Samsung Exynos DECON).
++    sde: bool,
+     imports: BTreeMap<u32, Rc<Buffer>>,
+     gems: BTreeMap<u32, Weak<Gem>>,
+     current: Option<Rc<Buffer>>,
+@@ -471,9 +487,18 @@ impl Device {
+         };
+         ioctl(&file, 0xa1, &mut info)?;
+         let mode_name = text(&info.mode.name);
+-        base::info!("kms: CRTC {} valid={} mode='{}'", crtc, info.valid, mode_name);
++        let cp = properties(&file, crtc, CRTC)?;
++        let sde = cp.contains_key("output_fence");
++        base::info!(
++            "kms: CRTC {} valid={} mode='{}' {}",
++            crtc,
++            info.valid,
++            mode_name,
++            if sde { "SDE" } else { "standard atomic (OUT_FENCE_PTR)" }
++        );
++        ensure!(info.valid != 0, "KMS: the panel's CRTC has no mode set (light it first)");
+         ensure!(
+-            info.valid != 0 && mode_name.contains("cmd"),
++            !sde || mode_name.contains("cmd"),
+             "KMS supports only SDE command-mode panels"
+         );
+         let width = info.mode.hdisplay as u32;
+@@ -482,9 +507,11 @@ impl Device {
+             width > 0 && height > 0 && width % 2 == 0,
+             "invalid panel dimensions"
+         );
+-        let cp = properties(&file, crtc, CRTC)?;
+-        let output_fence = prop(&cp, "output_fence")?;
+-        let output_offset = prop(&cp, "output_fence_offset")?;
++        let (output_fence, output_offset) = if sde {
++            (prop(&cp, "output_fence")?, prop(&cp, "output_fence_offset")?)
++        } else {
++            (prop(&cp, "OUT_FENCE_PTR")?, 0)
++        };
+         let mut pr = PlaneResources::default();
+         ioctl(&file, 0xb5, &mut pr)?;
+         let mut ids = vec![0u32; bounded(pr.count)?];
+@@ -532,12 +559,14 @@ impl Device {
+             "not enough compatible scanout planes"
+         );
+         base::info!(
+-            "kms: {}x{}@{} cmd, CRTC {}, planes {:?}, PP_DONE release fence",
++            "kms: {}x{}@{} {}, CRTC {}, planes {:?}, {} release fence",
+             width,
+             height,
+             info.mode.refresh,
++            if sde { "cmd" } else { "video" },
+             crtc,
+-            planes.iter().map(|p| p.id).collect::<Vec<_>>()
++            planes.iter().map(|p| p.id).collect::<Vec<_>>(),
++            if sde { "PP_DONE" } else { "OUT_FENCE_PTR" }
+         );
+         Ok(Self {
+             file,
+@@ -549,6 +578,7 @@ impl Device {
+             split,
+             output_fence,
+             output_offset,
++            sde,
+             imports: BTreeMap::new(),
+             gems: BTreeMap::new(),
+             current: None,
+@@ -642,12 +672,25 @@ impl Device {
+             unsafe { libc::ioctl(heap.as_raw_fd(), 0xc0184800u64 as _, &mut alloc) } == 0,
+             "DMA heap allocation failed"
+         );
+-        let file = unsafe { File::from_raw_fd(alloc.fd as i32) };
+-        let buffer = self.import(file.as_raw_fd(), width, height, width * 4, 0, fourcc)?;
++        let mut targets = Vec::new();
++        for n in 0..if self.sde { 1 } else { 2 } {
++            if n > 0 {
++                alloc.fd = 0;
++                // SAFETY: as above, a fresh fixed-size payload for the second target.
++                ensure!(
++                    unsafe { libc::ioctl(heap.as_raw_fd(), 0xc0184800u64 as _, &mut alloc) } == 0,
++                    "DMA heap allocation failed"
++                );
++            }
++            // SAFETY: DMA_HEAP_IOCTL_ALLOC returned a new, owned dma-buf fd.
++            let file = unsafe { File::from_raw_fd(alloc.fd as i32) };
++            let buffer = self.import(file.as_raw_fd(), width, height, width * 4, 0, fourcc)?;
++            targets.push((file, buffer));
++        }
+         Ok(CpuBuffer {
+-            file,
+             bytes: vec![0; size],
+-            buffer,
++            targets,
++            next: std::cell::Cell::new(0),
+         })
+     }
+     fn wait(&mut self) -> Result<()> {
+@@ -663,7 +706,7 @@ impl Device {
+                 n > 0
+                     && p.revents & libc::POLLIN != 0
+                     && p.revents & (libc::POLLERR | libc::POLLNVAL) == 0,
+-                "SDE release fence failed/timed out"
++                "KMS release fence failed/timed out"
+             );
+         }
+         self.pending = None;
+@@ -698,7 +741,9 @@ impl Device {
+             );
+         }
+         for (index, p) in self.planes.iter().enumerate() {
+-            if let Some((zpos, _)) = p.props.get("zpos") {
++            // Exynos zpos ranges and blend enums are not SDE's: leave zpos to plane order there
++            // and use the core "pixel blend mode" None (2) for an opaque desktop.
++            if let Some((zpos, _)) = p.props.get("zpos").filter(|_| self.sde) {
+                 req.add(p.id, *zpos, index as u64);
+             }
+             // The desktop is opaque even when the guest's unused alpha bytes are zero.
+@@ -706,9 +751,12 @@ impl Device {
+             if let Some((alpha, _)) = p.props.get("alpha") {
+                 req.add(p.id, *alpha, 65535);
+             }
+-            if let Some((blend, _)) = p.props.get("blend_op") {
++            if let Some((blend, _)) = p.props.get("blend_op").filter(|_| self.sde) {
+                 req.add(p.id, *blend, 1); // SDE opaque
+             }
++            if let Some((blend, _)) = p.props.get("pixel blend mode").filter(|_| !self.sde) {
++                req.add(p.id, *blend, 2); // DRM_MODE_BLEND_PIXEL_NONE
++            }
+         }
+         let cursor_plane = &self.planes[count];
+         cursor_plane.off(&mut req);
+@@ -721,7 +769,7 @@ impl Device {
+             if right > left as i64 && bottom > top as i64 {
+                 // Replace the off properties: no duplicate property entries in an atomic object.
+                 req.0.remove(&cursor_plane.id);
+-                if let Some((zpos, _)) = cursor_plane.props.get("zpos") {
++                if let Some((zpos, _)) = cursor_plane.props.get("zpos").filter(|_| self.sde) {
+                     req.add(cursor_plane.id, *zpos, count as u64);
+                 }
+                 ensure!(
+@@ -749,13 +797,26 @@ impl Device {
+         }
+         // SDE's private output fence is a pointer to u64, unlike standard OUT_FENCE_PTR (s32).
+         let mut output = u64::MAX;
+-        req.add(self.crtc, self.output_offset, 0);
+-        req.add(
+-            self.crtc,
+-            self.output_fence,
+-            (&mut output as *mut u64) as u64,
+-        );
+-        let result = req.commit(&self.file, 0x200); // NONBLOCK; completion is PP_DONE, not flip event.
++        let mut std_output: i32 = -1;
++        if self.sde {
++            req.add(self.crtc, self.output_offset, 0);
++            req.add(
++                self.crtc,
++                self.output_fence,
++                (&mut output as *mut u64) as u64,
++            );
++        } else {
++            req.add(
++                self.crtc,
++                self.output_fence,
++                (&mut std_output as *mut i32) as u64,
++            );
++        }
++        // NONBLOCK; completion is PP_DONE (SDE) or the new frame being on screen (OUT_FENCE_PTR).
++        let result = req.commit(&self.file, 0x200);
++        if !self.sde && std_output >= 0 {
++            output = std_output as u64;
++        }
+         let fence = if output <= i32::MAX as u64 {
+             // SAFETY: successful property handling returned a newly owned sync_file fd.
+             Some(unsafe { SafeDescriptor::from_raw_descriptor(output as i32) })
+@@ -765,7 +826,7 @@ impl Device {
+         result?;
+         self.current = Some(buffer);
+         self.old_planes.clear();
+-        let fence = fence.context("SDE did not return an output fence")?;
++        let fence = fence.context("KMS did not return an output fence")?;
+         self.pending = Some(fence.try_clone()?);
+         Ok(fence)
+     }
+@@ -836,12 +897,12 @@ impl GpuDisplaySurface for Surface {
+             let cpu = self.cpu.as_ref().context("missing CPU framebuffer")?;
+             let mut dev = self.device.borrow_mut();
+             dev.wait()?;
+-            cpu.upload()?;
++            let target = cpu.upload()?;
+             if self.cursor {
+-                dev.cursor = Some(cpu.buffer.clone());
++                dev.cursor = Some(target);
+                 dev.cursor_visible = true;
+             } else {
+-                let _ = dev.present(cpu.buffer.clone())?;
++                let _ = dev.present(target)?;
+                 dev.cpu_frames += 1;
+                 if dev.cpu_frames == 1 {
+                     base::info!("kms: first CPU scanout frame");
+@@ -959,6 +1020,11 @@ impl AsRawDescriptor for DisplayKms {
+ }
+ impl SysDisplayT for DisplayKms {}
+ impl DisplayT for DisplayKms {
++    fn is_dmabuf_import_supported(&mut self) -> bool {
++        // See the module comment: a video-mode panel would still be reading a directly flipped
++        // guest buffer when its OUT_FENCE_PTR hands it back, so copy there unless asked not to.
++        self.device.borrow().sde || std::env::var_os("CROSVM_KMS_ZEROCOPY").is_some()
++    }
+     fn create_surface(
+         &mut self,
+         parent: Option<u32>,

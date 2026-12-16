@@ -1,0 +1,18 @@
+diff --git a/src/crosvm/sys/linux/kms_takeover.rs b/src/crosvm/sys/linux/kms_takeover.rs
+index f837999..853e9a9 100644
+--- a/src/crosvm/sys/linux/kms_takeover.rs
++++ b/src/crosvm/sys/linux/kms_takeover.rs
+@@ -56,7 +56,12 @@ fn display_lock_held(path: &Path) -> Result<bool> {
+ 
+ /// The launcher's sentinel alone owns Android restoration in external mode.
+ pub(crate) fn preflight_external() -> Result<()> {
+-    for name in [SF, COMPOSER] {
++    // Samsung Exynos phones run their own composer service, not Qualcomm's.
++    // The external launcher names it; init leaves init.svc.<name> empty for
++    // services that do not exist, so a wrong name fails closed here.
++    let composer =
++        std::env::var("CROSVM_KMS_COMPOSER").unwrap_or_else(|_| COMPOSER.to_string());
++    for name in [SF, composer.as_str()] {
+         ensure!(
+             property(&format!("init.svc.{name}"))? == "stopped",
+             "KMS external takeover requires Android service {name} to be stopped"
