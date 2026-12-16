@@ -137,6 +137,14 @@ install_xnu_usrbin_shims() {
     fi
 }
 
+ensure_unixnu_submodules() {
+    local ux="${WORK}/external/Droid-VM-UniXNU"
+    [ -d "${ux}/.git" ] || return 0
+    [ -f "${ux}/kits/VerifiedRoot/tools/manifest.py" ] && return 0
+    echo "==> Fetching Droid-VM-UniXNU submodules (shallow)..."
+    git -C "${ux}" submodule update --init --depth 1
+}
+
 stage_fetch() {
     echo "==> [1/8 fetch] Cloning pinned OneiOS (${ONEIOS_COMMIT:0:12}) & applying Gunyah patches..."
     if [ ! -d "${WORK}/.git" ]; then
@@ -156,6 +164,8 @@ stage_fetch() {
         patch -d "${WORK}" -tNp1 < "${p}"
     done
     (cd "${WORK}" && bash kernel/fetch.sh)
+    # kernel/fetch.sh clones without submodules; VerifiedRoot (policies) and the kernel's kits/drivers are submodules.
+    ensure_unixnu_submodules
     if [ -d "${WORK}/external/UniXNU-droidvm/.git" ]; then
         git -C "${WORK}/external/UniXNU-droidvm" checkout -- .
         for p in "${REPO}/ios/patches/unixnu-droidvm"/*.patch; do
@@ -203,6 +213,7 @@ stage_images() {
 
 stage_policies() {
     echo "==> [3/8 policies] Generating local RSA-3072 owner keys & VerifiedRoot policies..."
+    ensure_unixnu_submodules
     python3 "${REPO}/ios/scripts/build-root-policies.py"
 }
 
