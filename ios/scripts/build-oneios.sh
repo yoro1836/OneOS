@@ -178,7 +178,7 @@ stage_images() {
         if [ "${S24}" = "1" ]; then
             # S24 fork: the boot disk carries the prelinked kernel (stage prelink), FairPlay/sapd need
             # local kits this build does not make, the camera plug-in is not built here, and the Adreno Metal plug-in cannot run on Xclipse.
-            s24_args=(--no-kernel --no-fairplay --no-sapd --no-camera)
+            s24_args=(--no-kernel --no-fairplay --no-sapd --no-camera --resume)
             export ONEIOS_ALLOW_NO_METAL=1
         fi
         "${ONEIOS_TOOL}" build image "${IMG_PROFILE}" \

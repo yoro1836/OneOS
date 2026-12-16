@@ -97,7 +97,7 @@ NEED_LEFT=$(( NEED_GB - HAVE_GB )); [ "${NEED_LEFT}" -lt 4 ] && NEED_LEFT=4
 say "Disk: ${FREE_GB} GB free; Apple's parts already here: ${HAVE_GB} GB; still needed: about ${NEED_LEFT} GB."
 if [ -d "${DIR}/out" ]; then
     echo "    Sizes so far:"
-    du -sh "${IN}" "${DIR}/out/ios/src/OneiOS/out" "${DIR}/out/ios/src/OneiOS/external" "${DIR}/out/ios/sdk" 2>/dev/null | sed 's/^/      /' || true
+    du -xh --max-depth=4 "${DIR}/out" 2>/dev/null | sort -h | tail -n 8 | sed 's/^/      /' || true
     "${DOCKER[@]}" system df 2>/dev/null | sed 's/^/      /' || true
 fi
 if [ "${FREE_GB}" -lt "${NEED_LEFT}" ] && "${DOCKER[@]}" info >/dev/null 2>&1; then
