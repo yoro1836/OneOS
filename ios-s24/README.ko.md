@@ -49,7 +49,7 @@ CI에서는 못 만들고 내 서버나 PC에서만 만듦. arm64 서버(Oracle 
    ```
    bash <(curl -fsSL https://raw.githubusercontent.com/yoro1836/OneOS/oneos/ios-s24/server/build-images.sh)
    ```
-   - 아키텍처, 페이지 크기, 디스크(약 60 GB), Docker를 확인하고, Docker나 git이 없으면 설치할지 물어봄.
+   - 아키텍처, 페이지 크기, 디스크(약 38 GB, 이미지 단계에서만 약 34 GiB), Docker를 확인하고, Docker나 git이 없으면 설치할지 물어봄.
    - `~/oneos-ios-s24`에 이 브랜치를 받고, 빌드를 백그라운드로 돌림. SSH 창을 닫아도 계속 돎.
    - 빌드가 Apple 서버에서 iOS 27.0.1(24A446) IPSW 중 필요한 13개 파일(약 10.6 GiB)만 받아서 서버에만 둠.
 2. 같은 줄을 다시 치면 진행 상황(로그 끝부분)이 나오고, 끝나면 결과가 나옴.

@@ -21,7 +21,10 @@ DIR="${ONEOS_DIR:-${HOME}/oneos-ios-s24}"
 OUTDIR="${ONEOS_OUT:-${HOME}/oneos-ios-images}"
 LOG="${DIR}.build.log"
 PIDF="${DIR}.build.pid"
-NEED_GB=60
+# The image step alone needs about 34 GiB free when it starts (oneios-tool's own count: Apple's 10.6 GiB parts,
+# room for their decrypted images, the Data seed); the kernel build needs a few more. The tool checks its own
+# need again before it downloads anything big, and stops with the exact numbers if there is not enough.
+NEED_GB=38
 
 say() { printf '==> %s\n' "$*"; }
 ask() { local a; read -r -p "$1 [y/N] " a </dev/tty || true; [ "${a}" = y ] || [ "${a}" = Y ]; }
@@ -43,7 +46,9 @@ fi
 if [ -f "${LOG}" ] && [ ! -f "${OUTDIR}/.done" ]; then
     say "The last build stopped before the end. Last lines of ${LOG}:"
     tail -n 25 "${LOG}"
-    ask "Start it again? (files already downloaded are kept)" || exit 1
+    echo "Everything already built or downloaded is reused (builder, sources, toolchain, 24 MB of kernel inputs)."
+    echo "Apple's big download (10.6 GiB) only starts at the image step and is kept if a later step stops."
+    ask "Start it again?" || exit 1
     mv -f "${LOG}" "${LOG}.prev"
 fi
 
@@ -57,11 +62,6 @@ if [ "${PAGE}" != "4096" ]; then
     ask "Go on anyway?" || exit 1
 fi
 mkdir -p "$(dirname "${DIR}")"
-FREE_GB="$(df -Pk "$(dirname "${DIR}")" | awk 'NR==2 {print int($4/1048576)}')"
-if [ "${FREE_GB}" -lt "${NEED_GB}" ]; then
-    echo "WARNING: ${FREE_GB} GB free here; the build needs about ${NEED_GB} GB (IPSW parts + images)."
-    ask "Go on anyway?" || exit 1
-fi
 
 # 2. Docker and git.
 need=()
@@ -86,6 +86,25 @@ if ! docker info >/dev/null 2>&1; then
         echo "ERROR: Docker is installed but not running. Try: sudo systemctl start docker" >&2
         exit 1
     fi
+fi
+
+# Disk: what is still needed, minus Apple's parts that are already downloaded here.
+IN="${DIR}/out/ios/src/OneiOS/inputs/24A446"
+HAVE_GB=0
+[ -d "${IN}" ] && HAVE_GB="$(du -sk "${IN}" 2>/dev/null | awk '{print int($1/1048576)}' || true)"
+FREE_GB="$(df -Pk "$(dirname "${DIR}")" | awk 'NR==2 {print int($4/1048576)}')"
+NEED_LEFT=$(( NEED_GB - HAVE_GB )); [ "${NEED_LEFT}" -lt 4 ] && NEED_LEFT=4
+say "Disk: ${FREE_GB} GB free; Apple's parts already here: ${HAVE_GB} GB; still needed: about ${NEED_LEFT} GB."
+if [ -d "${DIR}/out" ]; then
+    echo "    Sizes so far:"
+    du -sh "${IN}" "${DIR}/out/ios/src/OneiOS/out" "${DIR}/out/ios/src/OneiOS/external" "${DIR}/out/ios/sdk" 2>/dev/null | sed 's/^/      /' || true
+    "${DOCKER[@]}" system df 2>/dev/null | sed 's/^/      /' || true
+fi
+if [ "${FREE_GB}" -lt "${NEED_LEFT}" ]; then
+    echo "WARNING: ${FREE_GB} GB free, about ${NEED_LEFT} GB still needed (Apple's 10.6 GiB parts and their decrypted"
+    echo "         images, about 34 GiB at the image step when nothing is downloaded yet, plus the kernel build)."
+    echo "         If you go on, the image tool stops before its download when the space is short."
+    ask "Go on anyway?" || exit 1
 fi
 
 # 3. The repository.
