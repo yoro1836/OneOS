@@ -7,7 +7,7 @@
 #   1. checks the machine (arm64 or x86_64, 4 KiB pages, disk space, Docker),
 #   2. offers to install Docker and git if they are missing (asks first, uses sudo),
 #   3. gets or updates this repository's oneos branch in ~/oneos-ios-s24,
-#   4. builds, in the background, the UEFI loaders and then upstream build-oneios.sh --stage all.
+#   4. builds, in the background, the UEFI loaders and then build-oneios.sh --s24 --stage all.
 #      That fetches the iOS 27 IPSW parts from Apple's own servers onto this machine and builds
 #      os.img, systemos.img, app.img, data.seed and droidvm-disk.img,
 #   5. copies those five files to ~/oneos-ios-images when it is done.
@@ -107,8 +107,8 @@ set -euo pipefail
 cd "${DIR}"
 echo "==> \$(date) UEFI loaders (UniXNU.efi, DarwinBoot.efi)"
 bash ios/scripts/build-uefi-loaders.sh --docker
-echo "==> \$(date) iOS images, kernel and boot disk (upstream build-oneios.sh --stage all)"
-bash ios/scripts/build-oneios.sh --stage all
+echo "==> \$(date) iOS images, kernel and boot disk (build-oneios.sh --s24 --stage all)"
+bash ios/scripts/build-oneios.sh --s24 --stage all
 IMG="out/ios/src/OneiOS/out/image-gunyah/\${IOS_BUILD:-24A446}"
 mkdir -p "${OUTDIR}"
 for f in os.img systemos.img app.img data.seed; do cp -f "\${IMG}/\${f}" "${OUTDIR}/"; done

@@ -32,6 +32,9 @@ Options:
                           disk      - Pack 320 MiB FAT32 out/ios/efi/droidvm-disk.img (requires UniXNU.efi & DarwinBoot.efi)
                           all       - Run every stage above in order
   --jobs N              Parallel compile jobs (default: nproc)
+  --s24                 Galaxy S24 (Exynos, Xclipse GPU, pKVM) fork: the image set gets no kernel.kc
+                        (the boot disk carries the prelinked kernel), no FairPlay/sapd kits and no
+                        Adreno Metal plug-in, and "all" skips the Adreno-only gpuaddon stage
   -h, --help            Show this help
 
 All compilation runs inside the pinned ios/docker/Dockerfile container (oneos-ios-builder:24.04).
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
         --stage)      STAGE="${2:-all}"; shift 2 ;;
         --jobs)       JOBS="${2:-$(nproc)}"; shift 2 ;;
         --in-docker)  IN_DOCKER=1; shift ;;
+        --s24)        S24=1; shift ;;
         -h|--help)    usage; exit 0 ;;
         *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -74,6 +78,7 @@ if [ "${IN_DOCKER}" = "0" ]; then
         -e HOST_UID="${HOST_UID}" \
         -e HOST_GID="${HOST_GID}" \
         -e JOBS="${JOBS}" \
+        -e ONEOS_S24="${S24:-0}" \
         -e ONEOS_REPO=/repo \
         -e ONEOS_WORK=/work \
         -v "${REPO_ROOT}:/repo" \
@@ -87,6 +92,7 @@ fi
 # --- Inside container: /repo = OneOS repo root, /work = out/ios/src/OneiOS, /sdk = out/ios/sdk ---
 REPO="/repo"
 WORK="/work"
+S24="${ONEOS_S24:-${S24:-0}}"
 EFI="${REPO}/out/ios/efi"
 SDK_DIR="/sdk/repo/iPhoneOS27.0.sdk"
 git config --global --add safe.directory '*'
@@ -168,11 +174,18 @@ stage_images() {
     (
         cd "${WORK}"
         bash scripts/image/kernel-inputs.sh "${IMG_PROFILE}"
+        local s24_args=()
+        if [ "${S24}" = "1" ]; then
+            # S24 fork: the boot disk carries the prelinked kernel (stage prelink), FairPlay/sapd need
+            # local kits this build does not make, and the Adreno Metal plug-in cannot run on Xclipse.
+            s24_args=(--no-kernel --no-fairplay --no-sapd)
+            export ONEIOS_ALLOW_NO_METAL=1
+        fi
         "${ONEIOS_TOOL}" build image "${IMG_PROFILE}" \
             --repo "${WORK}" \
             --indir "${WORK}/inputs/${BUILD_ID}" \
             --out "${WORK}/out/image-gunyah/${BUILD_ID}" \
-            --vm-backend gunyah
+            --vm-backend gunyah "${s24_args[@]}"
     )
 }
 
@@ -312,7 +325,11 @@ case "${STAGE}" in
         stage_policies
         stage_kernel
         stage_prelink
-        stage_gpuaddon
+        if [ "${S24}" = "1" ]; then
+            echo "==> [6/8 gpuaddon] skipped (--s24: NativeAdrenoMetal is for Adreno, the S24 has Xclipse)"
+        else
+            stage_gpuaddon
+        fi
         stage_adt_tc
         stage_disk
         ;;

@@ -61,7 +61,11 @@ arm64 서버에서 알아둘 것:
   Ubuntu 24.04 이미지를 권장함. 스크립트가 경고를 띄움.
 - 예전에 받아 둔 `ikernel-root`(iOS 27.2.1에서 풀어낸 파일 트리)는 이 빌드에 못 씀.
   이 빌드는 27.0.1(24A446)에 맞춰 고정돼 있고, APFS 이미지와 trust cache를 원본 dmg에서 직접 만들기 때문.
-- 업스트림에서 바꾼 파일은 `ios/docker/Dockerfile` 하나뿐(arm64일 때 NDK r31, glslc, 네이티브 gcc).
+- 업스트림에서 바꾼 파일은 두 개:
+  - `ios/docker/Dockerfile`: arm64일 때 NDK r31, glslc, 네이티브 gcc.
+  - `ios/scripts/build-oneios.sh`: `--s24` 옵션 추가. 이미지 세트에 kernel.kc를 안 넣고(부트 디스크가 커널을 가짐),
+    FairPlay/sapd 키트와 Adreno용 Metal 플러그인을 빼고, Adreno 전용 gpuaddon 단계를 건너뜀.
+    이게 없으면 이미지 단계가 사용법만 출력하고 멈춤.
 
 그 외 빌드는 전부 CI가 함.
 

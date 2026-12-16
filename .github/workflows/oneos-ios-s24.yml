@@ -120,6 +120,25 @@ jobs:
           git -C out/ios/src/OneiOS checkout --detach "${ONEIOS_COMMIT}"
           docker run --rm -v "$PWD/out/ios/src/OneiOS:/work" -w /work oneos-ios-builder:24.04 \
             bash -c 'bash kernel/linux/setup-toolchain.sh && file out/toolchain/cctools/bin/ld && out/toolchain/cctools/bin/ld -v 2>&1 | head -3'
+      - name: Image build arguments (--s24) are accepted, without any Apple input
+        # Builds oneios-tool and runs the same `build image` line as build-oneios.sh --s24 --stage images,
+        # with --no-fetch and an empty input folder: it must get past argument parsing and the step check
+        # and stop at "missing inputs" (exit 2). Exit 3 would be the usage error seen on the A1 server.
+        run: |
+          git -C out/ios/src/OneiOS sparse-checkout set --no-cone /kernel/ /scripts/ /tools/ /profiles/ /userland/config/ /runtime/
+          docker run --rm -v "$PWD/out/ios/src/OneiOS:/work" -w /work oneos-ios-builder:24.04 bash -c '
+            set -e
+            (cd tools/oneios-tool && cargo build --release -q)
+            mkdir -p /tmp/in
+            set +e
+            ONEIOS_ALLOW_NO_METAL=1 tools/oneios-tool/target/release/oneios-tool build image "profiles/ios-27.0.1-iPhone18,2.toml" \
+              --repo /work --indir /tmp/in --out /tmp/set --vm-backend gunyah \
+              --no-kernel --no-fairplay --no-sapd --no-fetch > /tmp/log 2>&1
+            rc=$?
+            set -e
+            head -c 3000 /tmp/log; echo; echo "exit=${rc}"
+            [ "${rc}" -ne 3 ] && grep -q "missing inputs" /tmp/log'
+          grep -n -- '--no-kernel --no-fairplay --no-sapd' ios/scripts/build-oneios.sh
       - name: Sizes
         if: always()
         run: ls -la out/ios/display out/ios/edk2 out/ios/efi/build/Build/Out/AARCH64-RELEASE 2>/dev/null || true
