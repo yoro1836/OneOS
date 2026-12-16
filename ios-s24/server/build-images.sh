@@ -100,6 +100,18 @@ if [ -d "${DIR}/out" ]; then
     du -sh "${IN}" "${DIR}/out/ios/src/OneiOS/out" "${DIR}/out/ios/src/OneiOS/external" "${DIR}/out/ios/sdk" 2>/dev/null | sed 's/^/      /' || true
     "${DOCKER[@]}" system df 2>/dev/null | sed 's/^/      /' || true
 fi
+if [ "${FREE_GB}" -lt "${NEED_LEFT}" ] && "${DOCKER[@]}" info >/dev/null 2>&1; then
+    # Docker's build cache and old untagged builder images are safe to clear: the builder image stays,
+    # and the cache only matters again if the Dockerfile changes.
+    echo "    Docker can give back its build cache and old untagged images (the builder image stays):"
+    "${DOCKER[@]}" system df 2>/dev/null | awk 'NR==1 || /Build Cache|Images/' | sed 's/^/      /' || true
+    if ask "Clear Docker's build cache and old untagged images now?"; then
+        "${DOCKER[@]}" builder prune -af >/dev/null 2>&1 || true
+        "${DOCKER[@]}" image prune -f >/dev/null 2>&1 || true
+        FREE_GB="$(df -Pk "$(dirname "${DIR}")" | awk 'NR==2 {print int($4/1048576)}')"
+        say "Now ${FREE_GB} GB free."
+    fi
+fi
 if [ "${FREE_GB}" -lt "${NEED_LEFT}" ]; then
     echo "WARNING: ${FREE_GB} GB free, about ${NEED_LEFT} GB still needed (Apple's 10.6 GiB parts and their decrypted"
     echo "         images, about 34 GiB at the image step when nothing is downloaded yet, plus the kernel build)."
