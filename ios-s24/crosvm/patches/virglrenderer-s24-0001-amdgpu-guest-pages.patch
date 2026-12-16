@@ -22,7 +22,7 @@ with every BO on the guest's own pages.
 Based on virglrenderer's amdgpu renderer (MIT, Advanced Micro Devices).
 
 diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
-index cf7f4f1..73c62f2 100644
+index cf7f4f1..3d53bf3 100644
 --- a/src/drm/amdgpu/amdgpu_renderer.c
 +++ b/src/drm/amdgpu/amdgpu_renderer.c
 @@ -30,7 +30,6 @@
@@ -220,7 +220,7 @@ index cf7f4f1..73c62f2 100644
 + * amdgpu_bo_free() drops it with the BO.
 + */
 +static void *
-+amdgpu_object_host_map(struct amdgpu_object *obj)
++amdgpu_object_host_map(struct amdgpu_context *ctx, struct amdgpu_object *obj)
  {
 -   struct drm_context *dctx = to_drm_context(vctx);
 -   struct amdgpu_context *ctx = to_amdgpu_context(dctx);
@@ -462,7 +462,7 @@ index cf7f4f1..73c62f2 100644
     }
  
 +   if ((blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) && obj->bo) {
-+      blob->map_ptr = amdgpu_object_host_map(obj);
++      blob->map_ptr = amdgpu_object_host_map(ctx, obj);
 +      if (!blob->map_ptr) {
 +         if (blob->type == VIRGL_RESOURCE_FD_DMABUF)
 +            close(blob->u.fd);
