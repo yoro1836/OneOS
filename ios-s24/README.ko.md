@@ -64,7 +64,7 @@ arm64 서버에서 알아둘 것:
 - 업스트림에서 바꾼 파일은 두 개:
   - `ios/docker/Dockerfile`: arm64일 때 NDK r31, glslc, 네이티브 gcc.
   - `ios/scripts/build-oneios.sh`: `--s24` 옵션 추가. 이미지 세트에 kernel.kc를 안 넣고(부트 디스크가 커널을 가짐),
-    FairPlay/sapd 키트와 Adreno용 Metal 플러그인을 빼고, Adreno 전용 gpuaddon 단계를 건너뜀.
+    FairPlay/sapd 키트, 카메라 플러그인, Adreno용 Metal 플러그인을 빼고, Adreno 전용 gpuaddon 단계를 건너뜀.
     이게 없으면 이미지 단계가 사용법만 출력하고 멈춤.
 
 그 외 빌드는 전부 CI가 함.

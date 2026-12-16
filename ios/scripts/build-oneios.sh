@@ -33,7 +33,7 @@ Options:
                           all       - Run every stage above in order
   --jobs N              Parallel compile jobs (default: nproc)
   --s24                 Galaxy S24 (Exynos, Xclipse GPU, pKVM) fork: the image set gets no kernel.kc
-                        (the boot disk carries the prelinked kernel), no FairPlay/sapd kits and no
+                        (the boot disk carries the prelinked kernel), no FairPlay/sapd kits, no camera plug-in and no
                         Adreno Metal plug-in, and "all" skips the Adreno-only gpuaddon stage
   -h, --help            Show this help
 
@@ -177,8 +177,8 @@ stage_images() {
         local s24_args=()
         if [ "${S24}" = "1" ]; then
             # S24 fork: the boot disk carries the prelinked kernel (stage prelink), FairPlay/sapd need
-            # local kits this build does not make, and the Adreno Metal plug-in cannot run on Xclipse.
-            s24_args=(--no-kernel --no-fairplay --no-sapd)
+            # local kits this build does not make, the camera plug-in is not built here, and the Adreno Metal plug-in cannot run on Xclipse.
+            s24_args=(--no-kernel --no-fairplay --no-sapd --no-camera)
             export ONEIOS_ALLOW_NO_METAL=1
         fi
         "${ONEIOS_TOOL}" build image "${IMG_PROFILE}" \
