@@ -9,7 +9,7 @@ MODDIR="${0%/*}"
 STAGE=/data/local/tmp/oneos-ios
 . "${MODDIR}/settings.conf"
 CROSVM="${CROSVM_PATH:-${STAGE}/crosvm}"
-export STAGE CROSVM MEM_MIB MAX_MEM_MIB HOST_RESERVE_MIB HOST_CPUS HW_BRIDGE SWITCH_MODE KEEP_VM
+export STAGE CROSVM MEM_MIB MAX_MEM_MIB HOST_RESERVE_MIB HOST_CPUS HW_BRIDGE GPU SWITCH_MODE KEEP_VM
 mkdir -p "${STAGE}/logs"
 
 echo "=========================================="

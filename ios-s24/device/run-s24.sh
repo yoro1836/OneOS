@@ -15,6 +15,9 @@ HW_BRIDGE="${HW_BRIDGE:-0}"
 GUEST_W="${GUEST_W:-1080}"
 GUEST_H="${GUEST_H:-2340}"
 VNC_PORT="${VNC_PORT:-5900}"
+# GPU=1: virtio-gpu with the amdgpu native context on Samsung's sgpu (Xclipse 940), which the
+# guest's RADV-Darwin Metal plugin drives. GPU=0: simplefb only, as before.
+GPU="${GPU:-1}"
 EXTRA_CROSVM_ARGS="${EXTRA_CROSVM_ARGS:-}"
 mkdir -p "${STAGE}/logs"
 [ -c /dev/kvm ] || { echo "ERROR: /dev/kvm is missing." >&2; exit 1; }
@@ -79,9 +82,23 @@ if [ "${HW_BRIDGE}" = "1" ]; then
     fi
 fi
 
+GPU_ARGS=""; VNC_SCREEN=simplefb
+if [ "${GPU}" = "1" ]; then
+    if ls /dev/dri/renderD* >/dev/null 2>&1; then
+        # The guest's pages go to sgpu as userptr objects; no udmabuf is made (see
+        # ios-s24/crosvm/patches/crosvm-s24-gpu-udmabuf-optional.patch).
+        export CROSVM_NO_UDMABUF=1
+        GPU_ARGS="--virtio-mmio-gpu --gpu backend=virglrenderer,context-types=drm,udmabuf=true,displays=[[mode=windowed[${GUEST_W},${GUEST_H}]]]"
+        VNC_SCREEN=gpu-0
+    else
+        echo "WARNING: no /dev/dri/renderD* on this phone; booting without the GPU (GPU=0)"
+    fi
+fi
+
 rm -f "${STAGE}/crosvm.sock" "${STAGE}/logs/console.log" "${STAGE}/logs/sbsa.log" "${STAGE}/logs/crosvm.log"
 echo "${MEM_MIB}" > "${STAGE}/last_mem"
-echo "==> crosvm on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS} (cap ${CAP})"
+echo "==> crosvm on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS} (cap ${CAP}), gpu=${VNC_SCREEN}"
+set -f   # the --gpu displays=[[...]] list must not be read as a glob
 CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     --hypervisor kvm \
     --disable-sandbox \
@@ -95,8 +112,9 @@ CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     ${DISKS} \
     --virtio-mmio-edge-irq \
     --simplefb width="${GUEST_W}",height="${GUEST_H}" \
+    ${GPU_ARGS} \
     --virtio-mmio-input ${BRIDGE} \
-    --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen=simplefb \
+    --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen="${VNC_SCREEN}" \
     --dump-device-tree-blob "${STAGE}/logs/guest-fdt.dtb" \
     --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true \
     --serial type=file,path="${STAGE}/logs/sbsa.log",hardware=sbsa,num=1 \
@@ -104,6 +122,7 @@ CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     ${EXTRA_CROSVM_ARGS} \
     > "${STAGE}/logs/crosvm.log" 2>&1 < /dev/null &
 echo $! > "${STAGE}/crosvm.pid"
+set +f
 echo "${CROSVM}" > "${STAGE}/crosvm.path"
 sleep 3
 if kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null; then

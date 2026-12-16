@@ -3,7 +3,7 @@
 crisazas/OneOS `ios` 브랜치(S25, Gunyah)를 S24(SM-S921x, 잠긴 부트로더, 임시 루트, /dev/kvm)로
 옮기는 작업. 이 폴더는 OneOS 포크의 `ios/` 옆에 `ios-s24/`로 두는 구조이고, `ios/`는 건드리지 않음.
 
-가상화는 Droid-VM crosvm 그대로. 바뀌는 건 화면 장악(Exynos DRM), GPU(Xclipse, 아직),
+가상화는 Droid-VM crosvm 그대로. 바뀌는 건 화면 장악(Exynos DRM), GPU(Xclipse, 아직 실행 전),
 일부 브리지. 자세한 표는 `docs/port-inventory.ko.md`.
 
 ## 들어 있는 것
@@ -11,14 +11,20 @@ crisazas/OneOS `ios` 브랜치(S25, Gunyah)를 S24(SM-S921x, 잠긴 부트로더
   Action 버튼 하나로 PAC 확인과 iOS 부팅을 함(터미널 필요 없음). 설정은 모듈 폴더의 `settings.conf`.
 - `device/run-s24.sh`, `device/switch-s24.sh`: 폰에서 도는 부팅 스크립트와 패널 장악 스크립트.
   모듈과 PC 스크립트가 같은 파일을 씀.
-- `crosvm/build.sh`: upstream `ios/crosvm/build.sh`를 그대로 쓰되, 패치 폴더에 S24 패치 2개를 더하고
+- `crosvm/build.sh`: upstream `ios/crosvm/build.sh`를 그대로 쓰되, 패치 폴더에 S24 패치를 더하고
+  `crosvm/libdrm-amdgpu.sh`의 정적 libdrm으로 virglrenderer amdgpu context를 빌드해서
   결과를 `out/ios-s24/`에 둠. CI(Docker)에서만 빌드.
 - `crosvm/patches/`
   - `crosvm-s24-kms-exynos-video-mode.patch`: `--kms-display`를 Exynos(video mode DSI) 용으로.
     표준 `OUT_FENCE_PTR`, 이중 버퍼, SDE 전용 속성 생략, 제로카피 대신 CPU 복사.
   - `crosvm-s24-kms-external-composer.patch`: external 장악 때 Qualcomm composer 이름 대신
     `CROSVM_KMS_COMPOSER`로 받은 Samsung composer 이름을 확인.
-- `crosvm/patches-optional/`: pKVM이 거부하는 메모리 슬롯을 로그로 설명하는 진단 패치(기본 미적용).
+  - `crosvm-s24-gpu-udmabuf-optional.patch`, `virglrenderer-s24-0001-amdgpu-guest-pages.patch`:
+    Xclipse GPU 호스트 쪽(`docs/gpu-xclipse.ko.md`).
+- `crosvm/libdrm/`: radv-xclipse의 libdrm 패치 2개(원본 그대로).
+- `guest/`: iOS 게스트용 RADV-Darwin 빌드 스크립트와 패치 8개(`guest/radv-darwin/README.md`).
+- `patches/oneios/`: `--s24`일 때만 OneiOS에 얹는 패치(커널 `oneios-gpu-amd=2`, metal2vulkan rt 0044).
+- `crosvm/patches-optional/`: pKVM이 거부하는 메모리 슬롯 플래그(READONLY, LOG_DIRTY)를 로그로 설명하는 진단 패치(기본 미적용).
 - `scripts/`: PC에서 adb로 같은 일을 하는 스크립트(선택). `boot-s24-kvm.sh`는 기본으로 패널 장악,
   `--vnc`는 디버그용. `run-pacprobe-kvm.sh`는 PAC 확인.
 - `server/build-images.sh`: 내 서버(arm64 A1 또는 x86_64)에서 iOS 이미지를 한 줄로 만드는 스크립트.
@@ -61,16 +67,18 @@ arm64 서버에서 알아둘 것:
   Ubuntu 24.04 이미지를 권장함. 스크립트가 경고를 띄움.
 - 예전에 받아 둔 `ikernel-root`(iOS 27.2.1에서 풀어낸 파일 트리)는 이 빌드에 못 씀.
   이 빌드는 27.0.1(24A446)에 맞춰 고정돼 있고, APFS 이미지와 trust cache를 원본 dmg에서 직접 만들기 때문.
-- 업스트림에서 바꾼 파일은 두 개:
+- 업스트림에서 바꾼 파일은 세 개:
   - `ios/docker/Dockerfile`: arm64일 때 NDK r31, glslc, 네이티브 gcc.
   - `ios/scripts/build-oneios.sh`: `--s24` 옵션 추가. 이미지 세트에 kernel.kc를 안 넣고(부트 디스크가 커널을 가짐),
-    FairPlay/sapd 키트, 카메라 플러그인, Adreno용 Metal 플러그인을 빼고, Adreno 전용 gpuaddon 단계를 건너뜀.
+    FairPlay/sapd 키트와 카메라 플러그인을 뺌. `ios-s24/patches/oneios/`를 OneiOS에 얹고,
+    gpuaddon 단계에서 Turnip 대신 RADV-Darwin으로 Metal 플러그인을 만듦.
     이게 없으면 이미지 단계가 사용법만 출력하고 멈춤.
+  - `ios/scripts/build-efi-disk.sh`: S24일 때 부트 인자에 `oneios-gpu-amd=2`를 넣은 설정을 씀.
 
 그 외 빌드는 전부 CI가 함.
 
 ## 아직 안 된 것
-Xclipse GPU(`docs/gpu-xclipse.ko.md`), 모션 센서(Exynos 센서 허브), Wi-Fi 브리지, 자동 시작 모듈,
+Xclipse GPU 실행 확인(`docs/gpu-xclipse.ko.md`), 모션 센서(Exynos 센서 허브), Wi-Fi 브리지, 자동 시작 모듈,
 오디오. GPU 없이 iOS는 CPU로 그려서 느림.
 
 ## 크레딧과 라이선스
@@ -78,5 +86,8 @@ upstream OneOS `ios/` (Apache-2.0)의 일부를 고친 것이고, 원작자 표�
 OneOS (Fahad Ali Javed, crisazas `ios` 브랜치), OneiOS (akshaynexus 외), UniXNU / Droid-VM
 (crosvm, virglrenderer, edk2-gunyah, UniXNU-droidvm, gh-hugepage-reserve, gunyah_host_mod),
 metal2vulkan (steelbrain), Mesa, OneLineage (WeWaffles), Diabl0w.
-이 폴더의 파일은 Apache-2.0. crosvm 패치는 crosvm 라이선스(BSD-3-Clause)를 따름.
+GPU 쪽은 radv-xclipse (JimVulkan, MIT), libdrm (MIT), mesa-droidvm 기반. 출처는
+`guest/radv-darwin/README.md`, `crosvm/libdrm/README.md`.
+이 폴더의 파일은 Apache-2.0. crosvm 패치는 crosvm 라이선스(BSD-3-Clause), virglrenderer·Mesa·libdrm
+패치는 각 프로젝트의 MIT 라이선스를 따름.
 **Apple 바이너리·IPSW·커널캐시·SDK는 여기에 없고, CI도 받지 않음.**

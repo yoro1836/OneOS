@@ -1,0 +1,40 @@
+--- a/kernel/patches/oneios-hosted/gpu/OneiOSAdreno.cpp
++++ b/kernel/patches/oneios-hosted/gpu/OneiOSAdreno.cpp
+@@ -126,6 +126,9 @@
+ namespace {
+ char gCpuList[256];   // the RADEON accelerator's CPU-composition processes (oneios-gpu-amd-cpu)
+ int gGl = -1;          // oneios-gpu-amd-gl (-1 not given)
++// oneios-gpu-amd=2 (OneOS S24): the RADEON accelerator's rules with the NativeAdrenoMetal plug-in's names, whose Vulkan
++// driver is RADV over the AMDGPU context (the Xclipse), and no CPU-composition processes unless oneios-gpu-amd-cpu names them.
++bool gNativeNames;
+ }
+ extern "C" {
+ volatile uint32_t oneios_gpu_accelerator, oneios_gpu_accelerator_why, oneios_gpu_accelerator_decided;
+@@ -139,11 +142,14 @@
+     if (PE_parse_boot_argn("oneios-gpu-metal", &value, sizeof value) || PE_parse_boot_argn("droidvm-gpu-metal", &value, sizeof value))
+         metal = value != 0;
+     value = 0;
+-    if (PE_parse_boot_argn("oneios-gpu-amd", &value, sizeof value)) amd = value != 0;
++    if (PE_parse_boot_argn("oneios-gpu-amd", &value, sizeof value)) {
++        amd = value != 0;
++        gNativeNames = value == 2;
++    }
+     unsigned why = 0;
+     const unsigned kind = oneios_gpu_accelerator_choice(oneios_gpu3d_state, oneios_gpu3d_context_type, metal, amd, &why);
+     if (kind == ONEIOS_ACCEL_RADEON && !PE_parse_boot_argn("oneios-gpu-amd-cpu", gCpuList, int(sizeof gCpuList - 1)))
+-        strlcpy(gCpuList, ONEIOS_GPU_AMD_CPU_DEFAULT, sizeof gCpuList);
++        strlcpy(gCpuList, gNativeNames ? "" : ONEIOS_GPU_AMD_CPU_DEFAULT, sizeof gCpuList);
+     value = 0;
+     if (kind == ONEIOS_ACCEL_RADEON && PE_parse_boot_argn("oneios-gpu-amd-gl", &value, sizeof value)) gGl = value != 0;
+     oneios_gpu_accelerator = kind;
+@@ -176,8 +182,8 @@
+ static bool radeon(void) {return oneios_gpu_accelerator_decided && oneios_gpu_accelerator == ONEIOS_ACCEL_RADEON;}
+ // MetalPluginName and MetalPluginClassName (K3, docs/a56-gpu.md): Metal loads /System/Library/Extensions/<name>.bundle
+ // (0031's union shows the Data seed's folder there) and makes the device with [[class alloc] initWithAcceleratorPort:].
+-const char *oneios_gpu_metal_plugin(void) {return radeon() ? "OneiOSRadeonMetal" : "NativeAdrenoMetal";}
+-const char *oneios_gpu_metal_class(void) {return radeon() ? "OneiOSRadeonMetalDevice" : "NativeAdrenoMetalDevice";}
++const char *oneios_gpu_metal_plugin(void) {return radeon() && !gNativeNames ? "OneiOSRadeonMetal" : "NativeAdrenoMetal";}
++const char *oneios_gpu_metal_class(void) {return radeon() && !gNativeNames ? "OneiOSRadeonMetalDevice" : "NativeAdrenoMetalDevice";}
+ // IOGLESBundleName (OneiOSGpuChoice.h oneios_gpu_gles_bundle_for): OneiOSRadeonGL on the A56's accelerator with
+ // oneios-gpu-amd-gl=1, else AppleMetalGLRenderer as before.
+ const char *oneios_gpu_gles_bundle(void) {return oneios_gpu_gles_bundle_for(radeon() ? ONEIOS_ACCEL_RADEON : ONEIOS_ACCEL_ADRENO, gGl);}

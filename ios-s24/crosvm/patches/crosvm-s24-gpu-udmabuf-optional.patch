@@ -1,0 +1,54 @@
+S24: virtio-gpu works without udmabuf.
+
+The S24 GPU path (virglrenderer's amdgpu context on sgpu) takes a guest blob's pages from its
+iovecs and registers them as sgpu userptr objects; it never needs a udmabuf, and importing
+one into sgpu has panicked the host. CROSVM_NO_UDMABUF=1 skips the driver, and a host
+without /dev/udmabuf no longer loses the whole GPU device. A CREATE_GUEST_HANDLE blob with
+no udmabuf goes on with its iovecs alone. With a udmabuf driver nothing changes.
+
+diff --git a/devices/src/virtio/gpu/virtio_gpu.rs b/devices/src/virtio/gpu/virtio_gpu.rs
+index 75739b5..4c21005 100644
+--- a/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -1375,12 +1375,21 @@ impl VirtioGpu {
+         snapshot_scratch_directory: Option<PathBuf>,
+     ) -> Option<VirtioGpu> {
+         let mut udmabuf_driver = None;
+-        if udmabuf {
+-            udmabuf_driver = Some(
+-                UdmabufDriver::new()
+-                    .map_err(|e| error!("failed to initialize udmabuf: {}", e))
+-                    .ok()?,
+-            );
++        // S24 (Exynos/Xclipse): the amdgpu context takes the guest pages straight from the
++        // iovecs (sgpu userptr), so a udmabuf is never needed, and importing one into sgpu has
++        // panicked the host. CROSVM_NO_UDMABUF=1 skips it; a host without /dev/udmabuf just
++        // goes on without one. The CREATE_GUEST_HANDLE feature stays on with `udmabuf=true`.
++        let no_udmabuf = std::env::var("CROSVM_NO_UDMABUF").map_or(false, |v| v == "1");
++        if udmabuf && no_udmabuf {
++            base::warn!("udmabuf off (CROSVM_NO_UDMABUF=1): guest blobs go by iovecs only");
++        } else if udmabuf {
++            match UdmabufDriver::new() {
++                Ok(driver) => udmabuf_driver = Some(driver),
++                Err(e) => base::warn!(
++                    "failed to initialize udmabuf ({}); guest blobs go by iovecs only",
++                    e
++                ),
++            }
+         }
+ 
+         let scanouts = display_params
+@@ -2122,11 +2131,8 @@ impl VirtioGpu {
+                     base::error!("GUEST-ALLOC: create_udmabuf failed res={}: {:?}", resource_id, e);
+                     ErrUnspec
+                 })?),
+-                None => {
+-                    mem.pool_unref_iovecs(&vecs[..]);
+-                    base::error!("GUEST-ALLOC: udmabuf_driver is None (need /dev/udmabuf)");
+-                    return Err(ErrUnspec);
+-                }
++                // No udmabuf: the renderer gets the same pages through the iovecs below.
++                None => None,
+             };
+             // DroidVM guest-alloc scanout: the composited frame lives in the guest pool
+             // (GpuPoolGuest, a host-accessible GuestMemory region). gfxstream can't

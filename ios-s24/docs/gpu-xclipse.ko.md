@@ -1,27 +1,42 @@
-# GPU: Adreno → Xclipse 940 설계 메모
+# GPU: Adreno → Xclipse 940
 
 ## S25가 하는 일
 iOS 안의 Metal → metal2vulkan → Turnip(Adreno Vulkan) → virtio-gpu DRM native context →
-호스트 virglrenderer drm2kgsl → KGSL. BO는 게스트 메모리(pre-alloc 풀)에 있어서 실행 중에
-메모리 슬롯을 새로 만들 일이 없음.
+호스트 virglrenderer drm2kgsl → KGSL.
 
-## S24에서 막히는 점
-- Xclipse 커널 드라이버(sgpu)는 이름이 `amdgpu`이고 표준 AMDGPU ioctl을 씀. virglrenderer에
-  amdgpu native context(`src/drm/amdgpu`)가 있지만 호스트가 BO를 만들고 blob으로 게스트에 매핑함.
-  pKVM은 실행 중 새 메모리 슬롯·삭제·읽기 전용 슬롯을 막으므로 이 매핑이 안 됨.
-- Venus도 장치 메모리 매핑 때문에 같은 문제.
+## S24가 하는 일
+iOS 안의 Metal → metal2vulkan → RADV-Darwin(Xclipse Vulkan) → virtio-gpu DRM native context(amdgpu) →
+호스트 virglrenderer amdgpu context → `/dev/dri/renderD128`(sgpu).
 
-## 방향
-1. 게스트: iOS용 RADV(radv-xclipse, Mesa) + metal2vulkan. OneiOS가 Turnip을 iOS SDK로 빌드하는
-   방식(gpuaddon) 그대로, Turnip 자리에 RADV + amdgpu virtio 백엔드.
-2. 호스트: virglrenderer amdgpu native context를 drm2kgsl처럼 바꿈. BO를 호스트에서 할당하지 않고,
-   게스트 풀 메모리를 `AMDGPU_GEM_USERPTR`로 GPU에 넘김 (sgpu가 USERPTR 지원).
-   그러면 런타임 메모리 슬롯이 필요 없음.
-3. 빌드: Android용 libdrm_amdgpu 필요, virglrenderer 빌드 목록에 amdgpu 파일 추가.
-4. 화면: GPU가 되면 `--kms-display ...,takeover=external`로 전환. Exynos 패치는 video mode라
-   제로카피 대신 이중 버퍼 CPU 복사(CROSVM_KMS_ZEROCOPY=1로 시험 가능).
+### 게스트 (A1 이미지 빌드, `build-oneios.sh --s24`의 gpuaddon 단계)
+- `guest/build-radv-darwin.sh`: radv-xclipse(`1fb017b`)에 `guest/radv-darwin/patches/` 8개를 얹어
+  arm64e iOS 27용 `libvulkan_radeon.dylib`를 빌드함. 빌드 도구는 Turnip 단계가 준비한 meson·xcrun shim·
+  iOS 스텁을 그대로 씀.
+- Turnip 단계 다음에 RADV를 Turnip 자리(`libvulkan_freedreno.dylib`)에 넣고, 플러그인·addon 단계를
+  돌린 뒤 Turnip 파일을 되돌려 놓음. 플러그인은 vendor 중립이고 로더는 `vk_icdGetInstanceProcAddr`를 찾는데,
+  RADV도 이 심볼을 내보냄.
+- metal2vulkan rt에 OneiOS 패치 0044(순서 보장 fetch)를 더함(`patches/oneios/0002-...`).
+- 커널: 부트 인자 `oneios-gpu-amd=2`면 RADEON 규칙(open type 0x4149)을 쓰되, 플러그인 이름은
+  `NativeAdrenoMetal`, CPU 합성 목록은 비움(`patches/oneios/0001-...`). `build-efi-disk.sh`가 S24일 때
+  이 인자를 넣은 `unixnu-s24.toml`을 씀.
+- 플러그인은 이미지가 아니라 부트 디스크의 `kernel.kc.gpuaddon`으로 들어감. 그래서 이미지 단계의
+  `ONEIOS_ALLOW_NO_METAL=1`은 그대로 둠(그 단계는 gpuaddon보다 먼저 돌고, 그 플래그는
+  "플러그인을 이미지에 굽지 않는다"는 뜻일 뿐임).
 
-## 순서
-GPU 없이(CoreAnimation CPU 렌더링, 느림) iOS가 패널에 뜨는 것부터 확인 → 그 다음 GPU.
-iDroid S24 포크의 RADV 패치(/mnt/project-files/idroid-s24/radv/)는 호스트 쪽 API 전달 방식이라
-모델은 다르지만 Xclipse용 RADV 수정은 참고할 수 있음.
+### 호스트 (CI, crosvm 빌드)
+- `crosvm/patches/virglrenderer-s24-0001-amdgpu-guest-pages.patch`: amdgpu context가 BO를 호스트에서
+  만들지 않고, 게스트가 넘긴 페이지를 `AMDGPU_GEM_USERPTR`로 GPU에 등록함.
+- `crosvm/libdrm-amdgpu.sh`: 정적 libdrm 2.4.133 + radv-xclipse의 libdrm 패치 2개.
+- `crosvm/patches/crosvm-s24-gpu-udmabuf-optional.patch`: `CROSVM_NO_UDMABUF=1`이면 udmabuf 없이도
+  CREATE_GUEST_HANDLE을 광고함.
+- `device/run-s24.sh`: `GPU=1`(기본)이면 `--virtio-mmio-gpu --gpu backend=virglrenderer,context-types=drm,...`.
+  S25의 `--pre-alloc drm-host-mb`는 drm2kgsl 전용이라 넣지 않음.
+
+## 확인 안 된 것
+아무것도 아직 빌드·실행해 보지 않음. RADV iOS 빌드가 meson 설정을 통과하는지, 플러그인 빌드의
+macho-check, rt 0044가 0036~0043 위에 붙는지, 폰에서 게스트가 GPU를 잡는지, 화면 경로(gpu-0)는
+첫 빌드와 실행에서 확인해야 함.
+
+## 화면
+GPU 화면이 되면 `--kms-display ...,takeover=external`로 전환. Exynos 패치는 video mode라
+제로카피 대신 이중 버퍼 CPU 복사(CROSVM_KMS_ZEROCOPY=1로 시험 가능).

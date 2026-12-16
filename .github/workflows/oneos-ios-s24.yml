@@ -3,7 +3,7 @@
 # The last job packs everything into a KernelSU module: the artifact zip is the module zip.
 #
 # Builds only open-source, non-Apple pieces:
-#   crosvm (Droid-VM, + upstream OneOS patches, + 2 S24 patches), oneos-ios-drm,
+#   crosvm (Droid-VM, + upstream OneOS patches, + S24 patches, amdgpu context), oneos-ios-drm,
 #   edk2-gunyah firmware, oneos-hw-bridge, pacprobe.bin.
 # It never fetches an IPSW, the iOS SDK, kexts or any Apple file, and never builds the boot
 # disk (it holds the prelinked kernelcache). Those stay on the owner's own PC, as upstream says.
@@ -142,6 +142,36 @@ jobs:
       - name: Sizes
         if: always()
         run: ls -la out/ios/display out/ios/edk2 out/ios/efi/build/Build/Out/AARCH64-RELEASE 2>/dev/null || true
+
+  gpu-guest-patches:
+    # The guest GPU pieces are built on the owner's server (they need the iOS SDK), so CI only checks that
+    # their patches still apply on the pinned sources. No Apple input.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts parse
+        run: |
+          for f in ios-s24/guest/build-radv-darwin.sh ios-s24/guest/restore-turnip.sh \
+                   ios/scripts/build-oneios.sh ios/scripts/build-efi-disk.sh ios-s24/crosvm/build.sh \
+                   ios-s24/crosvm/libdrm-amdgpu.sh; do bash -n "$f"; done
+      - name: OneiOS patches (upstream, then S24) apply on the pinned OneiOS
+        run: |
+          . ios/VERSIONS.env
+          git clone --filter=blob:none --no-checkout "${ONEIOS_URL}" /tmp/oneios
+          git -C /tmp/oneios sparse-checkout set --no-cone /kernel/ /drivers/ /userland/metal/rt/
+          git -C /tmp/oneios fetch --depth 1 origin "${ONEIOS_COMMIT}"
+          git -C /tmp/oneios checkout --detach "${ONEIOS_COMMIT}"
+          for p in ios/patches/oneios/0*.patch ios-s24/patches/oneios/*.patch; do
+            echo "== $p"; patch -d /tmp/oneios -tNp1 < "$p"
+          done
+      - name: radv-darwin patches apply on the pinned radv-xclipse
+        run: |
+          . ios-s24/VERSIONS.env
+          git init -q /tmp/radv
+          git -C /tmp/radv fetch --depth 1 "${RADV_XCLIPSE_URL}" "${RADV_XCLIPSE_COMMIT}"
+          git -C /tmp/radv checkout -q FETCH_HEAD
+          git -C /tmp/radv -c user.name=ci -c user.email=ci@localhost am -q "$PWD"/ios-s24/guest/radv-darwin/patches/*.patch
+          git -C /tmp/radv log --oneline -9
 
   ksu-module:
     needs: [crosvm, display-firmware-probe, hw-bridge]

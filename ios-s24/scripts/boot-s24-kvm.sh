@@ -12,10 +12,12 @@
 #   - Default is the OneOS way: One UI's SurfaceFlinger and composer stop and iOS is drawn
 #     straight on the panel through DRM/KMS (oneos-ios-s24-switch.sh, called at the end).
 #     Hold Vol+ and Vol- 1.5 s to stop iOS and get One UI back.
-#   - No GPU yet (Xclipse path is pending), so the guest screen is simplefb. crosvm hands it
-#     to the panel drawer over a VNC socket on 127.0.0.1 only; nothing is reachable from
-#     Wi-Fi (crosvm's own default would be 0.0.0.0). Once the GPU works this becomes
-#     crosvm --kms-display (zero-copy), as on the S25.
+#   - GPU (default on, --no-gpu turns it off): virtio-gpu with the amdgpu native context on
+#     Samsung's sgpu (Xclipse 940); the guest's Metal plugin runs RADV-Darwin on it. The guest
+#     screen is then virtio-gpu scanout gpu-0 (simplefb without the GPU). crosvm hands it to
+#     the panel drawer over a VNC socket on 127.0.0.1 only; nothing is reachable from Wi-Fi
+#     (crosvm's own default would be 0.0.0.0). crosvm --kms-display (zero-copy, as on the S25)
+#     is a later step.
 #   - --vnc is a debug flag: One UI stays on the panel and you look through adb forward.
 # Logs land in /data/local/tmp/oneos-ios/logs/ on the phone.
 set -euo pipefail
@@ -33,6 +35,7 @@ GUEST_H="${GUEST_H:-2340}"
 VNC_PORT="${VNC_PORT:-5900}"
 IMAGES=1
 HW_BRIDGE=0
+GPU="${GPU:-1}"
 VNC_DEBUG=0
 SWITCH_MODE="${ONEOS_IOS_SWITCH_MODE:-fast}"
 PUSH=1
@@ -53,6 +56,7 @@ Usage: ios-s24/scripts/boot-s24-kvm.sh [options]
   --no-images            Boot the firmware and XNU without the iOS disks (serial test)
   --hw-bridge            Start upstream oneos-hw-bridge (brightness, battery, thermal, haptics,
                          buttons). Best with the panel switch; motion sensors stay off on Exynos.
+  --no-gpu               No Xclipse GPU for iOS (simple framebuffer only)
   --no-push              Do not push crosvm, firmware or boot disk again
   -h, --help
 Images (os.img systemos.img app.img data.seed) must already be on the phone:
@@ -71,6 +75,7 @@ while [ $# -gt 0 ]; do
         --keep-vm) KEEP_VM=1; shift ;;
         --mode) SWITCH_MODE="$2"; shift 2 ;;
         --hw-bridge) HW_BRIDGE=1; shift ;;
+        --no-gpu) GPU=0; shift ;;
         --no-push) PUSH=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "ERROR: unknown arg: $1" >&2; usage >&2; exit 2 ;;
@@ -126,7 +131,7 @@ for f in run-s24.sh switch-s24.sh; do
 done
 ENVS="STAGE='${STAGE}' CROSVM='${CROSVM_ON_DEVICE}' MEM_MIB='${MEM_MIB}' MAX_MEM_MIB='${MAX_MEM_MIB}'"
 ENVS="${ENVS} HOST_RESERVE_MIB='${HOST_RESERVE_MIB}' HOST_CPUS='${HOST_CPUS}' IMAGES='${IMAGES}'"
-ENVS="${ENVS} HW_BRIDGE='${HW_BRIDGE}' GUEST_W='${GUEST_W}' GUEST_H='${GUEST_H}' VNC_PORT='${VNC_PORT}'"
+ENVS="${ENVS} HW_BRIDGE='${HW_BRIDGE}' GPU='${GPU}' GUEST_W='${GUEST_W}' GUEST_H='${GUEST_H}' VNC_PORT='${VNC_PORT}'"
 ENVS="${ENVS} EXTRA_CROSVM_ARGS='${EXTRA_CROSVM_ARGS}'"
 adb shell "su -c \"${ENVS} sh ${STAGE}/run-s24.sh\""
 echo "==> Serial log:   adb shell su -c 'tail -f ${STAGE}/logs/sbsa.log'"

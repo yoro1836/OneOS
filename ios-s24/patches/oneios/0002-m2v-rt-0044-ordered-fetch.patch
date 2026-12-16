@@ -1,0 +1,673 @@
+diff --git a/userland/metal/rt/README.md b/userland/metal/rt/README.md
+index 815b271..d528f02 100644
+--- a/userland/metal/rt/README.md
++++ b/userland/metal/rt/README.md
+@@ -294,6 +294,7 @@ Its findings that hold for rt too: the pipeline cache and preprocess-pool commit
+ | 0033 footprint-surplus-idle-cap | Add per-class surplus-idle byte cap (`Footprint::idle_max_bytes`, `Footprint::parse_full(block_mib, free_reserve_ms, idle_ms, idle_max_mib)`, `next_due_with_idle_and_cap`, `State::aging_surplus_bytes`, wired in `abi/device.rs` from `METAL2VULKAN_IDLE_MAX_MIB` 0..=2048 MiB, 0 = unlimited). When surplus idle bytes exceed `idle_max_bytes`, `Pool::rule()` frees the oldest surplus idle allocation immediately (once its GPU `Wait` retires) instead of waiting `idle_age_nanos` — curbing Batch 12's `backboardd` `35–37` idle blocks (`550–580 MiB`) and `WidgetRenderer`/`WebKit.GPU` idle spikes. `RtSwitches.inc` sets `backboardd` `2000 ms / 96 MiB` (boot-arg `oneios-bb-idle-max-mib=`), `WebKit.GPU` `16 MiB / 5000 ms / 3000 ms / 48 MiB` + `32/8 MiB` BO cache (updated 2026-12-06 from boot13), `MobileSafari` `4 / 2000 / 2000 / 16`, `SpringBoard` `8 / 15000 / 15000 / 32`, `WidgetRenderer*` `4 / 5000 / 5000 / 16`, `iconservicesagent` `2 / 300 / 100 / 4`, `*Poster*` `4 / 500 / 200 / 4` + `8/4 MiB` BO cache, and default daemons `4 / 1000 / (250 ms) / 16` | rt unit tests (`build.sh test`: 238/238, including `the_surplus_idle_cap_parses_clamps_and_evicts_excess_immediately`) + bridge unit tests (9/9) + Intel Vulkan `m2v-rt-check --selftest`, `abi_smoke` (0 failed), and `--cfg m2v_gpu` (10/10); **host-tested only, not yet phone-booted** |
+ | 0034 reflection-rate-map-data | Handle `constant metal::rasterization_rate_map_data &` in `reflection/derive.rs` (`size_align` and `pointee`), whose AIR metadata omits `air.arg_type_size` and `air.arg_type_align_size`, reflecting it as a read-only constant buffer binding (`DataType::None`, alignment 4, size 0) instead of refusing the entire pipeline reflection (`WeatherPoster` `custom_mesh_vert` / `particle_quad_vert` on boot11) | `reflection_accepts_rasterization_rate_map_data_buffer` unit test (awaiting host test run and boot12 verification) |
+ | 0035 texture-view-1d-and-ms-array-casts | Extract `view_type_check` in `texture.rs` and allow `Type1D <-> Type1DArray` and `Type2DMultisample <-> Type2DMultisampleArray` texture view casts (plus `Type2DMultisampleArray` slice subranges and `slice_count == 1` checks for `Type1D`/`Type2DMultisample`), fixing `WeatherPoster` `a texture view that changes TextureType is not built` refusals on boot11 | `texture_view_type_casts_allow_1d_and_multisample_array_pairs` unit test (awaiting host test run and boot12 verification) |
++| 0044 ordered-fetch-without-raster-order-access | Where the device has no `VK_EXT_rasterization_order_attachment_access` (RADV on Samsung Xclipse) but has `dynamicRenderingLocalRead`, record a direct or indexed draw whose fragment function fetches `[[color(n)]]` one primitive of one instance at a time (`render_encoder::ordered_parts`), with an in-pass `BY_REGION` barrier (`in_pass_feedback_barrier`) between parts and the front face reversed for a strip's odd triangles. Indirect draws, executions, indexed strips and draws of more than 256 parts are drawn whole and counted (`Metrics::unordered_fetch_draws`); parts are counted in `Metrics::ordered_fetch_parts`. Devices with ROAA (Turnip, `0030`) are unchanged | rt unit tests 252/252 (7 new); GPU test `ordered_fetch::on_device` exact on Galaxy S24 Xclipse 940 (4 parts, 0 unordered) |
+ 
+ With all thirty-five: rt's unit tests (`build.sh test`), bridge unit tests, `oneios-ios` tests, and Intel Vulkan `m2v-rt-check --selftest` / `abi_smoke` / `--cfg m2v_gpu` cover the full patch stack (`0034` and `0035` added 2026-12-06, awaiting host test run and boot12 verification).
+ 
+diff --git a/userland/metal/rt/patches/0044-ordered-fetch-without-raster-order-access.patch b/userland/metal/rt/patches/0044-ordered-fetch-without-raster-order-access.patch
+new file mode 100644
+index 0000000..fea5cc0
+--- /dev/null
++++ b/userland/metal/rt/patches/0044-ordered-fetch-without-raster-order-access.patch
+@@ -0,0 +1,655 @@
++# OneiOS rt 0044: order a `[[color(n)]]` draw's own overlapping fragments where the device has no
++# rasterization-order attachment access (RADV on Samsung Xclipse: no `rasterizationOrderColorAttachmentAccess`,
++# and radv-xclipse turns POPS interlock off because it does not order on the Xclipse 940).
++# Metal orders a colour attachment read after every earlier fragment at its pixel, inside one draw too. rt already
++# orders a fetching draw after earlier draws (0023/0028: in-pass BY_REGION barrier or a split); 0030 covers
++# overlapping primitives inside one draw only where the device has VK_EXT_rasterization_order_attachment_access.
++# Without it (and with dynamicRenderingLocalRead), a direct or indexed draw whose fragment function fetches a colour
++# attachment of the pass is recorded one primitive of one instance at a time (`ordered_parts`, Metal's order:
++# instance by instance, primitive by primitive), with the same in-pass BY_REGION barrier (now
++# `in_pass_feedback_barrier`, shared with `feedback_in_pass_barrier`) before every part but the first; a triangle
++# strip's odd triangle is drawn with the front face reversed (FRONT_FACE is dynamic). Drawn whole, and counted in
++# `Metrics::unordered_fetch_draws`: indirect draws, executions, indexed strips (restart indices only the GPU reads),
++# patches, and draws of more than ORDERED_PARTS_LIMIT (256) parts. Parts are counted in
++# `Metrics::ordered_fetch_parts`. Devices with ROAA (Turnip, 0030) are unchanged.
++# Host: rt unit tests 252/252 (7 new in tests/ordered_fetch.rs). GPU: `tests::ordered_fetch::on_device` draws 4 overlapping
++# whole-target triangles in one fetching draw; on Galaxy S24 Xclipse 940 (radv-xclipse, raster order false, local read
++# true) it records 4 parts, 0 unordered draws, and every texel exact ([40, 80, 120, 241] from a (0,0,0,1) clear).
++diff --git a/crates/metal2vulkan-runtime/src/counters.rs b/crates/metal2vulkan-runtime/src/counters.rs
++index 5dea5e301..a9a0a094e 100644
++--- a/crates/metal2vulkan-runtime/src/counters.rs
+++++ b/crates/metal2vulkan-runtime/src/counters.rs
++@@ -363,10 +363,14 @@ pub(crate) enum Metric {
++     RenderPassSplits,
++     /// [`Metrics::render_pass_barrier_splits`] (rt patch 0008).
++     RenderPassBarrierSplits,
+++    /// [`Metrics::ordered_fetch_parts`] (rt patch 0044).
+++    OrderedFetchParts,
+++    /// [`Metrics::unordered_fetch_draws`] (rt patch 0044).
+++    UnorderedFetchDraws,
++ }
++ 
++ /// The number of [`Metric`]s.
++-const METRICS: usize = Metric::RenderPassBarrierSplits as usize + 1;
+++const METRICS: usize = Metric::UnorderedFetchDraws as usize + 1;
++ 
++ /// Every [`Metric`], in its order: each at its own index.
++ const METRIC_ORDER: [Metric; METRICS] = [
++@@ -446,6 +450,8 @@ const METRIC_ORDER: [Metric; METRICS] = [
++     Metric::RenderingInterrupts,
++     Metric::RenderPassSplits,
++     Metric::RenderPassBarrierSplits,
+++    Metric::OrderedFetchParts,
+++    Metric::UnorderedFetchDraws,
++ ];
++ 
++ // Each metric of the order is at its own index.
++@@ -927,6 +933,8 @@ struct Atomics {
++     rendering_interrupts: AtomicU64,
++     render_pass_splits: AtomicU64,
++     render_pass_barrier_splits: AtomicU64,
+++    ordered_fetch_parts: AtomicU64,
+++    unordered_fetch_draws: AtomicU64,
++     /// Each [`Part`]'s calls, at its index: their count, bytes, total and longest nanoseconds,
++     /// and those over each of [`OVER_NANOS`].
++     parts: [[AtomicU64; 7]; PARTS],
++@@ -1139,6 +1147,8 @@ impl Counters {
++             Metric::RenderingInterrupts => &a.rendering_interrupts,
++             Metric::RenderPassSplits => &a.render_pass_splits,
++             Metric::RenderPassBarrierSplits => &a.render_pass_barrier_splits,
+++            Metric::OrderedFetchParts => &a.ordered_fetch_parts,
+++            Metric::UnorderedFetchDraws => &a.unordered_fetch_draws,
++         }
++     }
++ 
++@@ -2225,6 +2235,8 @@ impl Counters {
++             rendering_interrupts: a.rendering_interrupts.load(Relaxed),
++             render_pass_splits: a.render_pass_splits.load(Relaxed),
++             render_pass_barrier_splits: a.render_pass_barrier_splits.load(Relaxed),
+++            ordered_fetch_parts: a.ordered_fetch_parts.load(Relaxed),
+++            unordered_fetch_draws: a.unordered_fetch_draws.load(Relaxed),
++             takes: part(Part::Take),
++             take_lock_waits: part(Part::TakeLock),
++             take_makes: part(Part::TakeMake),
++@@ -3419,6 +3431,14 @@ pub struct Metrics {
++     /// OneiOS (rt patch 0008): those of [`render_pass_splits`](Self::render_pass_splits) at the
++     /// program's memory barrier or a draw's order (`RenderCommandEncoder::ordered`).
++     pub render_pass_barrier_splits: u64,
+++    /// OneiOS (rt patch 0044): the parts drawn alone, each one primitive of one instance after an
+++    /// in-pass `BY_REGION` barrier, of draws that fetch a colour attachment (`[[color(n)]]`) on a
+++    /// device without rasterization-order attachment access (`render_encoder::ordered_parts`).
+++    pub ordered_fetch_parts: u64,
+++    /// OneiOS (rt patch 0044): draws that fetch a colour attachment on such a device and were drawn
+++    /// whole, their overlapping fragments unordered: indirect, executions, indexed strips, and
+++    /// draws of more than `ORDERED_PARTS_LIMIT` primitives.
+++    pub unordered_fetch_draws: u64,
++     /// Takes from the pool on the consumer's threads, each whole: a block of
++     /// [`Device::take_block`](crate::Device::take_block) and a texture block, carved from a free
++     /// range or from an allocation the take made ([`take_makes`](Self::take_makes)); their bytes
++diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
++index 054ebf8bf..08986f4cd 100644
++--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
+++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
++@@ -1973,24 +1973,10 @@ impl RenderCommandEncoder {
++     /// `RenderPassBarrierSplits`).
++     fn feedback_in_pass_barrier(&mut self) {
++         (self.drew, self.owed, self.clear_owed) = (false, false, false);
++-        let barrier = [vk::MemoryBarrier2::default()
++-            .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
++-            .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
++-            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
++-            .dst_access_mask(
++-                vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::INPUT_ATTACHMENT_READ,
++-            )];
++-        let dependency = vk::DependencyInfo::default()
++-            .dependency_flags(vk::DependencyFlags::BY_REGION)
++-            .memory_barriers(&barrier);
++         // SAFETY: the command buffer is inside the pass's dynamic rendering, and device creation
++         // enabled `VK_KHR_dynamic_rendering_local_read` (`dynamicRenderingLocalRead`), which
++         // permits framebuffer-space `BY_REGION` barriers inside dynamic rendering.
++-        unsafe {
++-            self.core
++-                .device
++-                .cmd_pipeline_barrier2(self.command, &dependency)
++-        };
+++        unsafe { in_pass_feedback_barrier(&self.core.device, self.command) };
++         if let Some(building) = self.building.as_mut() {
++             building.count(Metric::OtherBarriers);
++         }
++@@ -2632,6 +2618,9 @@ impl RenderCommandEncoder {
++         };
++         let compiled = &state.inner.compiled;
++         let draws = &compiled.draws;
+++        // OneiOS rt 0044: whether the draw fetches one of the pass's colour attachments.
+++        let fetches_color = (draws.fetched.iter())
+++            .any(|&color| matches!(self.pass.colors.get(color as usize), Some(Some(_))));
++         let gap = |kind| Err(Error::Unsupported(Gap::Draw { kind }));
++         let patches = draws.patches;
++         let patch_call = matches!(
++@@ -3047,6 +3036,40 @@ impl RenderCommandEncoder {
++             // query's pool until it retires.
++             self.results.draw(&self.core.device, command);
++         }
+++        // OneiOS rt 0044: Metal orders a `[[color(n)]]` read after every earlier fragment at its
+++        // pixel, inside the draw too. Without rasterization-order attachment access (RADV on
+++        // Xclipse has neither it nor a working interlock), a direct or indexed draw that fetches
+++        // is drawn one primitive at a time with an in-pass `BY_REGION` barrier between the parts.
+++        let ordered = fetches_color
+++            && !self.core.rasterization_order_color_access
+++            && self.core.dynamic_rendering_local_read;
+++        let parts = match (ordered, call) {
+++            (
+++                true,
+++                Call::Direct {
+++                    vertex_start,
+++                    vertex_count,
+++                },
+++            ) => ordered_parts(
+++                topology,
+++                false,
+++                (vertex_start, vertex_count),
+++                [instance_count, base_instance],
+++                ORDERED_PARTS_LIMIT,
+++            ),
+++            (true, Call::Indexed { index_count, .. }) => ordered_parts(
+++                topology,
+++                restart,
+++                (0, index_count),
+++                [instance_count, base_instance],
+++                ORDERED_PARTS_LIMIT,
+++            ),
+++            _ => None,
+++        };
+++        let face = match self.winding {
+++            Winding::Clockwise => vk::FrontFace::CLOCKWISE,
+++            Winding::CounterClockwise => vk::FrontFace::COUNTER_CLOCKWISE,
+++        };
++         let core = &*self.core;
++         let device = &core.device;
++         let building = (self.building.as_mut())
++@@ -3093,14 +3116,30 @@ impl RenderCommandEncoder {
++                         Some((_, buffer, offset, ty)),
++                     ) => {
++                         device.cmd_bind_index_buffer(command, buffer, offset, ty);
++-                        device.cmd_draw_indexed(
++-                            command,
++-                            index_count,
++-                            instance_count,
++-                            0,
++-                            base_vertex,
++-                            base_instance,
++-                        );
+++                        match &parts {
+++                            Some(parts) => {
+++                                for (n, part) in parts.iter().enumerate() {
+++                                    record_part(device, command, building, (n, part), face, |d| {
+++                                        d.cmd_draw_indexed(
+++                                            command,
+++                                            part.count,
+++                                            1,
+++                                            part.first,
+++                                            base_vertex,
+++                                            part.instance,
+++                                        )
+++                                    });
+++                                }
+++                            }
+++                            None => device.cmd_draw_indexed(
+++                                command,
+++                                index_count,
+++                                instance_count,
+++                                0,
+++                                base_vertex,
+++                                base_instance,
+++                            ),
+++                        }
++                     }
++                     (
++                         Call::Direct {
++@@ -3108,13 +3147,22 @@ impl RenderCommandEncoder {
++                             vertex_count,
++                         },
++                         _,
++-                    ) => device.cmd_draw(
++-                        command,
++-                        vertex_count,
++-                        instance_count,
++-                        vertex_start,
++-                        base_instance,
++-                    ),
+++                    ) => match &parts {
+++                        Some(parts) => {
+++                            for (n, part) in parts.iter().enumerate() {
+++                                record_part(device, command, building, (n, part), face, |d| {
+++                                    d.cmd_draw(command, part.count, 1, part.first, part.instance)
+++                                });
+++                            }
+++                        }
+++                        None => device.cmd_draw(
+++                            command,
+++                            vertex_count,
+++                            instance_count,
+++                            vertex_start,
+++                            base_instance,
+++                        ),
+++                    },
++                     (
++                         Call::Patches {
++                             patch_start,
++@@ -3210,6 +3258,9 @@ impl RenderCommandEncoder {
++                 }
++             }
++         }
+++        if ordered && parts.is_none() {
+++            building.count(Metric::UnorderedFetchDraws);
+++        }
++         // An execution holds its records, layout and region until the command buffer retires,
++         // and leaves the push bytes undefined (and the index buffer, which every indexed draw
++         // binds again).
++@@ -4565,6 +4616,137 @@ pub(crate) fn feedback_barrier_plan(
++     }
++ }
++ 
+++/// An in-renderpass `BY_REGION` barrier ordering earlier colour attachment writes before later
+++/// fragment shader reads of the attachment (`VK_KHR_dynamic_rendering_local_read`).
+++///
+++/// # Safety
+++///
+++/// `command` records inside dynamic rendering of `device`, which enabled
+++/// `dynamicRenderingLocalRead`.
+++unsafe fn in_pass_feedback_barrier(device: &ash::Device, command: vk::CommandBuffer) {
+++    let barrier = [vk::MemoryBarrier2::default()
+++        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+++        .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+++        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+++        .dst_access_mask(
+++            vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::INPUT_ATTACHMENT_READ,
+++        )];
+++    let dependency = vk::DependencyInfo::default()
+++        .dependency_flags(vk::DependencyFlags::BY_REGION)
+++        .memory_barriers(&barrier);
+++    // SAFETY: as the caller promises.
+++    unsafe { device.cmd_pipeline_barrier2(command, &dependency) };
+++}
+++
+++/// OneiOS (rt patch 0044): records part `n` of an ordered draw with `draw`: after an in-pass
+++/// barrier where it is not the first, with the front face reversed for it alone where it is a
+++/// strip's odd triangle (`face` the encoder's).
+++///
+++/// # Safety
+++///
+++/// As [`in_pass_feedback_barrier`], and `draw` records one draw valid in that rendering.
+++unsafe fn record_part(
+++    device: &ash::Device,
+++    command: vk::CommandBuffer,
+++    building: &mut Building,
+++    (n, part): (usize, &OrderedPart),
+++    face: vk::FrontFace,
+++    draw: impl FnOnce(&ash::Device),
+++) {
+++    // SAFETY: as the caller promises.
+++    unsafe {
+++        if n > 0 {
+++            in_pass_feedback_barrier(device, command);
+++            building.count(Metric::OtherBarriers);
+++        }
+++        if part.flip {
+++            device.cmd_set_front_face(command, reversed_face(face));
+++        }
+++        draw(device);
+++        if part.flip {
+++            device.cmd_set_front_face(command, face);
+++        }
+++    }
+++    building.count(Metric::OrderedFetchParts);
+++}
+++
+++/// OneiOS (rt patch 0044): one part of a draw that fetches a colour attachment (`[[color(n)]]`)
+++/// on a device that cannot order overlapping fragments inside one draw (neither
+++/// `rasterizationOrderColorAttachmentAccess` nor a working fragment shader interlock, as RADV on
+++/// Samsung Xclipse): one primitive of one instance, drawn alone, `first` its first vertex (or
+++/// index) and `count` its vertices, with an in-pass `BY_REGION` barrier before every part but the
+++/// first. `flip` marks a strip's odd triangle, whose winding Vulkan reverses inside the strip and
+++/// a draw of it alone does not: the part is drawn with the front face reversed.
+++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+++pub(crate) struct OrderedPart {
+++    pub(crate) first: u32,
+++    pub(crate) count: u32,
+++    pub(crate) instance: u32,
+++    pub(crate) flip: bool,
+++}
+++
+++/// The most parts [`ordered_parts`] splits one draw into: each part costs a barrier, which on
+++/// RADV waits for the fragments before it, so a draw of more primitives is drawn whole (and
+++/// counted, `Metric::UnorderedFetchDraws`) rather than stall a frame.
+++pub(crate) const ORDERED_PARTS_LIMIT: u64 = 256;
+++
+++/// OneiOS (rt patch 0044): the parts of a direct or indexed draw of `count` vertices (or indices)
+++/// from `first`, `instances` (count, base) of them, each primitive of each instance alone, in the
+++/// order Metal rasterizes them (instance by instance, primitive by primitive), or `None` where
+++/// the draw cannot be split on the CPU or is not worth it: an indexed strip (`restart`, whose
+++/// restart indices only the GPU reads), a patch list, or a draw of more than `limit` parts. A draw
+++/// of no whole primitive is no part, as Vulkan draws nothing of it; a draw of one part is that
+++/// part, with no barrier.
+++pub(crate) fn ordered_parts(
+++    topology: vk::PrimitiveTopology,
+++    restart: bool,
+++    (first, count): (u32, u32),
+++    [instance_count, base_instance]: [u32; 2],
+++    limit: u64,
+++) -> Option<Vec<OrderedPart>> {
+++    use vk::PrimitiveTopology as T;
+++    // (vertices of one primitive, step from one primitive to the next, strip winding)
+++    let (size, step, strip) = match topology {
+++        T::POINT_LIST => (1, 1, false),
+++        T::LINE_LIST => (2, 2, false),
+++        T::LINE_STRIP => (2, 1, false),
+++        T::TRIANGLE_LIST => (3, 3, false),
+++        T::TRIANGLE_STRIP => (3, 1, true),
+++        _ => return None,
+++    };
+++    if restart && step == 1 {
+++        return None;
+++    }
+++    if count < size {
+++        return Some(Vec::new());
+++    }
+++    let primitives = (count - size) / step + 1;
+++    let parts = u64::from(primitives) * u64::from(instance_count);
+++    if parts > limit {
+++        return None;
+++    }
+++    let mut out = Vec::with_capacity(parts as usize);
+++    for instance in 0..instance_count {
+++        for p in 0..primitives {
+++            out.push(OrderedPart {
+++                first: first + p * step,
+++                count: size,
+++                instance: base_instance + instance,
+++                flip: strip && p % 2 == 1,
+++            });
+++        }
+++    }
+++    Some(out)
+++}
+++
+++/// The front face of a part drawn with its winding reversed (`OrderedPart::flip`).
+++pub(crate) fn reversed_face(face: vk::FrontFace) -> vk::FrontFace {
+++    match face {
+++        vk::FrontFace::CLOCKWISE => vk::FrontFace::COUNTER_CLOCKWISE,
+++        _ => vk::FrontFace::CLOCKWISE,
+++    }
+++}
+++
++ /// The `VkImageAspectFlags` passed to `vkCmdSetAttachmentFeedbackLoopEnableEXT` for a draw:
++ /// `COLOR` when the draw reads an attachment through the feedback loop, empty otherwise.
++ pub(crate) fn feedback_aspect_mask(reads_attachment: bool) -> vk::ImageAspectFlags {
++diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
++index d5d6312d9..6596ecf96 100644
++--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
+++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
++@@ -102,6 +102,7 @@ mod opencl_shapes;
++ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
++ mod opencl_swizzles;
++ mod opengl_mode;
+++mod ordered_fetch;
++ mod over;
++ mod over_aliases;
++ mod over_causes;
++diff --git a/crates/metal2vulkan-runtime/src/tests/ordered_fetch.rs b/crates/metal2vulkan-runtime/src/tests/ordered_fetch.rs
++new file mode 100644
++index 000000000..f646229ee
++--- /dev/null
+++++ b/crates/metal2vulkan-runtime/src/tests/ordered_fetch.rs
++@@ -0,0 +1,251 @@
+++//! OneiOS rt 0044: a draw that fetches a colour attachment on a device without
+++//! rasterization-order attachment access, drawn one primitive at a time.
+++
+++use crate::render_encoder::{ordered_parts, reversed_face, OrderedPart, ORDERED_PARTS_LIMIT};
+++use ash::vk::{FrontFace, PrimitiveTopology as T};
+++
+++fn part(first: u32, count: u32, instance: u32, flip: bool) -> OrderedPart {
+++    OrderedPart {
+++        first,
+++        count,
+++        instance,
+++        flip,
+++    }
+++}
+++
+++#[test]
+++fn a_triangle_list_is_one_part_per_triangle_instance_by_instance() {
+++    let parts = ordered_parts(T::TRIANGLE_LIST, false, (6, 6), [2, 5], 256).unwrap();
+++    assert_eq!(
+++        parts,
+++        [
+++            part(6, 3, 5, false),
+++            part(9, 3, 5, false),
+++            part(6, 3, 6, false),
+++            part(9, 3, 6, false),
+++        ]
+++    );
+++}
+++
+++#[test]
+++fn a_list_drops_the_vertices_past_its_last_whole_primitive() {
+++    let parts = ordered_parts(T::TRIANGLE_LIST, false, (0, 8), [1, 0], 256).unwrap();
+++    assert_eq!(parts, [part(0, 3, 0, false), part(3, 3, 0, false)]);
+++}
+++
+++#[test]
+++fn a_strip_reverses_the_front_face_of_its_odd_triangles() {
+++    let parts = ordered_parts(T::TRIANGLE_STRIP, false, (0, 5), [1, 0], 256).unwrap();
+++    assert_eq!(
+++        parts,
+++        [
+++            part(0, 3, 0, false),
+++            part(1, 3, 0, true),
+++            part(2, 3, 0, false)
+++        ]
+++    );
+++    assert!(reversed_face(FrontFace::CLOCKWISE) == FrontFace::COUNTER_CLOCKWISE);
+++    assert!(reversed_face(FrontFace::COUNTER_CLOCKWISE) == FrontFace::CLOCKWISE);
+++}
+++
+++#[test]
+++fn points_and_lines_are_split_too() {
+++    let points = ordered_parts(T::POINT_LIST, false, (2, 2), [1, 0], 256).unwrap();
+++    assert_eq!(points, [part(2, 1, 0, false), part(3, 1, 0, false)]);
+++    let lines = ordered_parts(T::LINE_LIST, false, (0, 4), [1, 0], 256).unwrap();
+++    assert_eq!(lines, [part(0, 2, 0, false), part(2, 2, 0, false)]);
+++    let strip = ordered_parts(T::LINE_STRIP, false, (0, 3), [1, 0], 256).unwrap();
+++    assert_eq!(strip, [part(0, 2, 0, false), part(1, 2, 0, false)]);
+++}
+++
+++#[test]
+++fn an_indexed_strip_with_restart_is_drawn_whole() {
+++    // Its restart indices are in the index buffer, which only the GPU reads.
+++    assert_eq!(
+++        ordered_parts(T::TRIANGLE_STRIP, true, (0, 9), [1, 0], 256),
+++        None
+++    );
+++    assert_eq!(
+++        ordered_parts(T::LINE_STRIP, true, (0, 9), [1, 0], 256),
+++        None
+++    );
+++    // A list's restart changes nothing of its parts.
+++    assert!(ordered_parts(T::TRIANGLE_LIST, true, (0, 6), [1, 0], 256).is_some());
+++}
+++
+++#[test]
+++fn patches_and_lists_past_the_limit_are_drawn_whole() {
+++    assert_eq!(
+++        ordered_parts(T::PATCH_LIST, false, (0, 9), [1, 0], 256),
+++        None
+++    );
+++    let at = 3 * ORDERED_PARTS_LIMIT as u32;
+++    assert!(ordered_parts(
+++        T::TRIANGLE_LIST,
+++        false,
+++        (0, at),
+++        [1, 0],
+++        ORDERED_PARTS_LIMIT
+++    )
+++    .is_some());
+++    assert_eq!(
+++        ordered_parts(
+++            T::TRIANGLE_LIST,
+++            false,
+++            (0, at + 3),
+++            [1, 0],
+++            ORDERED_PARTS_LIMIT
+++        ),
+++        None
+++    );
+++    // the limit counts instances' primitives
+++    assert_eq!(
+++        ordered_parts(
+++            T::TRIANGLE_LIST,
+++            false,
+++            (0, 6),
+++            [129, 0],
+++            ORDERED_PARTS_LIMIT
+++        ),
+++        None
+++    );
+++}
+++
+++#[test]
+++fn no_whole_primitive_is_no_part_and_one_is_one() {
+++    assert_eq!(
+++        ordered_parts(T::TRIANGLE_LIST, false, (0, 2), [1, 0], 256),
+++        Some(Vec::new())
+++    );
+++    assert_eq!(
+++        ordered_parts(T::TRIANGLE_LIST, false, (4, 3), [1, 7], 256),
+++        Some(vec![part(4, 3, 7, false)])
+++    );
+++}
+++
+++/// On every device of the cfg's kind: one draw of four triangles that each cover the whole target
+++/// through `exf_fetch_count`, which reads the colour under it and writes `count * 3 + (1, 2, 3, 4)`.
+++/// Metal orders the primitives of a draw as it orders draws, so every texel holds the function
+++/// applied four times, exact only where each triangle read what the one before it wrote. A device
+++/// with rasterization-order attachment access orders them itself and the draw is recorded whole;
+++/// one without it but with the attachment reads of dynamic rendering is drawn one triangle at a
+++/// time, a barrier between each two, counted as four parts. A device without the attachment reads
+++/// refuses the draw.
+++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
+++mod on_device {
+++    use crate::tests::blit::on_device::settled;
+++    use crate::tests::command::on_device::each_device;
+++    use crate::tests::draw::on_device::{
+++        descriptor, examples, floats, library, read, readable, run, state, Buffers, SIDE,
+++    };
+++    use crate::{
+++        ClearColor, FunctionDescriptor, IndexClass, LoadAction, PixelFormat, PrimitiveType,
+++        RenderPassDescriptor, StageSource,
+++    };
+++    use metal2vulkan_devtools::engine_dir;
+++
+++    /// The triangles of the one draw.
+++    const TRIANGLES: u32 = 4;
+++
+++    #[test]
+++    fn every_device_orders_the_overlapping_triangles_of_one_fetching_draw() {
+++        let Some(vertex) = examples() else {
+++            return;
+++        };
+++        let Some(engine) = library(&engine_dir().join("exf_fetch_count.ll")) else {
+++            return;
+++        };
+++        let format = PixelFormat::RGBA32Uint;
+++        let mut d = descriptor(&vertex, "colored_fragment", format);
+++        d.fragment = Some(StageSource::Function(FunctionDescriptor::new(
+++            (engine.function("exf_fetch_count")).expect("the function"),
+++        )));
+++        each_device("ordered fetch", |name, _, device| {
+++            (device.grant_indices(IndexClass::Texture, 4096, 1))
+++                .unwrap_or_else(|error| panic!("{name}: {error}"));
+++            let core = device.core();
+++            let (reads, raster_order, local_read) = (
+++                core.attachment_reads,
+++                core.rasterization_order_color_access,
+++                core.dynamic_rendering_local_read,
+++            );
+++            let state = state(name, &device, &d);
+++            let queue = device.new_command_queue(4).expect("a queue");
+++            let color = readable(&device, format, 1, 4096);
+++            let mut buffers = Buffers::new(&device);
+++            let whole = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
+++            let positions: Vec<f32> = (0..TRIANGLES).flat_map(|_| whole).collect();
+++            let positions = buffers.of(&device, &floats(&positions));
+++            let colors = buffers.of(&device, &floats(&vec![0.0; 12 * TRIANGLES as usize]));
+++            let upload = queue.command_buffer().expect("a command buffer");
+++            (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
+++            run(name, &upload);
+++            let counters = device.counters();
+++            settled(&device);
+++            let before = counters.metrics();
+++            let mut pass = RenderPassDescriptor::default();
+++            let c = &mut pass.color_attachments[0];
+++            c.texture = Some(color.clone());
+++            c.load_action = LoadAction::Clear;
+++            c.clear_color = ClearColor {
+++                red: 0.0,
+++                green: 0.0,
+++                blue: 0.0,
+++                alpha: 1.0,
+++            };
+++            let command_buffer = queue.command_buffer().expect("a command buffer");
+++            let mut encoder = (command_buffer.render_command_encoder(&pass))
+++                .unwrap_or_else(|error| panic!("{name}: {error}"));
+++            let set = |result: Result<(), crate::Error>| {
+++                result.unwrap_or_else(|error| panic!("{name}: {error}"))
+++            };
+++            set(encoder.set_vertex_buffer(Some(&positions), 0, 0));
+++            set(encoder.set_vertex_buffer(Some(&colors), 0, 1));
+++            set(encoder.set_render_pipeline_state(&state));
+++            let drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3 * TRIANGLES, 1, 0);
+++            encoder.end_encoding();
+++            run(name, &command_buffer);
+++            let after = counters.metrics();
+++            if !reads {
+++                assert!(
+++                    drew.is_err(),
+++                    "{name}: a device without the attachment reads"
+++                );
+++                println!("{name}: no attachment reads; the fetching draw refused");
+++                return;
+++            }
+++            drew.unwrap_or_else(|error| panic!("{name}: the draw: {error}"));
+++            let parts = after.ordered_fetch_parts - before.ordered_fetch_parts;
+++            let whole_draws = after.unordered_fetch_draws - before.unordered_fetch_draws;
+++            let three = 3u32.pow(TRIANGLES);
+++            let want: Vec<u8> = (0..SIDE * SIDE)
+++                .flat_map(|_| {
+++                    [0u32, 0, 0, 1]
+++                        .into_iter()
+++                        .enumerate()
+++                        .map(move |(k, c)| c * three + (k as u32 + 1) * (three - 1) / 2)
+++                })
+++                .flat_map(u32::to_le_bytes)
+++                .collect();
+++            let got = read(&color, 16);
+++            let first: Vec<u32> = (got[..16].as_chunks::<4>().0.iter())
+++                .map(|word| u32::from_le_bytes(*word))
+++                .collect();
+++            println!(
+++                "{name}: raster order {raster_order}, local read {local_read}, {parts} parts, \
+++                 {whole_draws} unordered draws, first texel {first:?}"
+++            );
+++            assert_eq!(
+++                got, want,
+++                "{name}: {TRIANGLES} overlapping triangles, every texel"
+++            );
+++            let split = !raster_order && local_read;
+++            assert_eq!(
+++                parts,
+++                if split { u64::from(TRIANGLES) } else { 0 },
+++                "{name}: parts"
+++            );
+++            assert_eq!(whole_draws, 0, "{name}: unordered fetching draws");
+++        });
+++    }
+++}

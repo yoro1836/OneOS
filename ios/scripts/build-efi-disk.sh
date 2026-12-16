@@ -34,6 +34,23 @@ for f in "${KC}" "${VROOT}" "${UNIXNU_EFI}" "${DARWIN_EFI}" "${ADT}" "${TC}" "${
     [ -f "$f" ] || { echo "ERROR: missing $f" >&2; exit 1; }
 done
 
+# S24 (build-oneios.sh --s24): the GPU is the Xclipse over the host's amdgpu context, so the kernel takes the
+# RADEON accelerator's rules with the NativeAdrenoMetal plug-in's names (oneios-gpu-amd=2, ios-s24/patches/oneios).
+if [ "${ONEOS_S24:-0}" = "1" ]; then
+    S24_TOML="${EFI_DIR}/unixnu-s24.toml"
+    python3 - "${TOML}" "${S24_TOML}" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+text, n = re.subn(r'^(args = ".*?)"$', lambda m: m.group(1) + ' oneios-gpu-amd=2"', text, count=1, flags=re.M)
+if n != 1:
+    sys.exit("build-efi-disk: no args line in " + sys.argv[1])
+text = text.replace("(Gunyah EL1 + Adreno 830)", "(S24 pKVM + Xclipse 940)")
+open(sys.argv[2], "w").write(text)
+PY
+    TOML="${S24_TOML}"
+    grep -n '^args' "${TOML}" | grep -q 'oneios-gpu-amd=2' || { echo "ERROR: oneios-gpu-amd=2 not in ${TOML}" >&2; exit 1; }
+fi
+
 rm -f "${DISK}"
 truncate -s 320M "${DISK}"
 mkfs.vfat -F 32 -n UNIXNU "${DISK}" >/dev/null

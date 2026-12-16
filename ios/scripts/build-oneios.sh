@@ -33,8 +33,9 @@ Options:
                           all       - Run every stage above in order
   --jobs N              Parallel compile jobs (default: nproc)
   --s24                 Galaxy S24 (Exynos, Xclipse GPU, pKVM) fork: the image set gets no kernel.kc
-                        (the boot disk carries the prelinked kernel), no FairPlay/sapd kits, no camera plug-in and no
-                        Adreno Metal plug-in, and "all" skips the Adreno-only gpuaddon stage
+                        (the boot disk carries the prelinked kernel), no FairPlay/sapd kits and no camera plug-in;
+                        gpuaddon builds the Metal plug-in with RADV (Xclipse) in Turnip's place, and the boot
+                        arguments get oneios-gpu-amd=2
   -h, --help            Show this help
 
 All compilation runs inside the pinned ios/docker/Dockerfile container (oneos-ios-builder:24.04).
@@ -170,6 +171,19 @@ stage_fetch() {
         echo "    applying $(basename "${p}")"
         patch -d "${WORK}" -tNp1 < "${p}"
     done
+    if [ "${S24}" = "1" ]; then
+        # S24 only: the kernel's oneios-gpu-amd=2 (RADEON rules, NativeAdrenoMetal names) and metal2vulkan-rt's
+        # ordered colour fetch for a Vulkan driver without raster-order attachment access (RADV on Xclipse).
+        # The checkout above resets tracked files; a file a patch adds is untracked, so drop it first
+        # or a --resume run would see it as already applied and stop.
+        for p in "${REPO}/ios-s24/patches/oneios"/*.patch; do
+            [ -f "${p}" ] || continue
+            awk '/^--- \/dev\/null/ { n = 1; next } n && /^\+\+\+ b\// { print substr($2, 3) } { n = 0 }' "${p}" |
+                while IFS= read -r f; do rm -f "${WORK:?}/${f}"; done
+            echo "    applying ios-s24/$(basename "${p}")"
+            patch -d "${WORK}" -tNp1 < "${p}"
+        done
+    fi
     (cd "${WORK}" && bash kernel/fetch.sh)
     # kernel/fetch.sh clones without submodules; VerifiedRoot (policies) and the kernel's kits/drivers are submodules.
     ensure_unixnu_submodules
@@ -207,7 +221,10 @@ stage_images() {
         local s24_args=()
         if [ "${S24}" = "1" ]; then
             # S24 fork: the boot disk carries the prelinked kernel (stage prelink), FairPlay/sapd need
-            # local kits this build does not make, the camera plug-in is not built here, and the Adreno Metal plug-in cannot run on Xclipse.
+            # local kits this build does not make, and the camera plug-in is not built here.
+            # The Metal plug-in reaches the guest as the boot disk's kernel.kc.gpuaddon (stage gpuaddon, RADV in
+            # Turnip's place: ios-s24/guest), not inside the image: that stage needs this stage's systemos.img for
+            # its stubs, so the image cannot carry it, and ONEIOS_ALLOW_NO_METAL=1 only tells the image step so.
             s24_args=(--no-kernel --no-fairplay --no-sapd --no-camera --resume)
             export ONEIOS_ALLOW_NO_METAL=1
         fi
@@ -268,7 +285,11 @@ stage_prelink() {
 }
 
 stage_gpuaddon() {
-    echo "==> [6/8 gpuaddon] Building NativeAdrenoMetal.bundle (Turnip + metal2vulkan-rt)..."
+    if [ "${S24}" = "1" ]; then
+        echo "==> [6/8 gpuaddon] Building NativeAdrenoMetal.bundle (RADV-Darwin + metal2vulkan-rt, S24 Xclipse)..."
+    else
+        echo "==> [6/8 gpuaddon] Building NativeAdrenoMetal.bundle (Turnip + metal2vulkan-rt)..."
+    fi
     ensure_oneios_tool
     [ -d "/sdk/iPhoneOS27.0.sdk" ] || ln -sfn "${SDK_DIR}" /sdk/iPhoneOS27.0.sdk
     export IOS_SDK="/sdk/iPhoneOS27.0.sdk"
@@ -280,9 +301,21 @@ stage_gpuaddon() {
                 --image "${WORK}/out/image-gunyah/${BUILD_ID}/systemos.img" \
                 --out "${WORK}/out/ios27-tbd"
         fi
-        "${ONEIOS_TOOL}" build guest metal \
-            --build "${BUILD_ID}" \
-            --out "${WORK}/out/userland-rt"
+        if [ "${S24}" = "1" ]; then
+            # S24 (Xclipse): Turnip's build as usual (the plug-in build takes its tools and headers from it), then
+            # RADV in the driver's place, then the plug-in, its checks and the addon; Turnip is put back after.
+            "${ONEIOS_TOOL}" build guest metal --build "${BUILD_ID}" --out "${WORK}/out/userland-rt" --component stage,turnip
+            bash "${REPO}/ios-s24/guest/build-radv-darwin.sh" "${WORK}" "${WORK}/out/metal-rt/root"
+            local status=0
+            "${ONEIOS_TOOL}" build guest metal --build "${BUILD_ID}" --out "${WORK}/out/userland-rt" --component plugin,finish,addon \
+                || status=$?
+            bash "${REPO}/ios-s24/guest/restore-turnip.sh" "${WORK}/out/metal-rt/root"
+            [ "${status}" = 0 ] || exit "${status}"
+        else
+            "${ONEIOS_TOOL}" build guest metal \
+                --build "${BUILD_ID}" \
+                --out "${WORK}/out/userland-rt"
+        fi
     )
     cp -f "${WORK}/out/userland-rt/NativeAdrenoMetal.gpuaddon" "${EFI}/kernel.kc.gpuaddon"
     ls -lh "${EFI}/kernel.kc.gpuaddon"
@@ -347,7 +380,7 @@ stage_adt_tc() {
 
 stage_disk() {
     echo "==> [8/8 disk] Packing 320 MiB FAT32 UEFI boot disk (droidvm-disk.img)..."
-    bash "${REPO}/ios/scripts/build-efi-disk.sh"
+    ONEOS_S24="${S24}" bash "${REPO}/ios/scripts/build-efi-disk.sh"
 }
 
 case "${STAGE}" in
@@ -357,11 +390,7 @@ case "${STAGE}" in
         stage_policies
         stage_kernel
         stage_prelink
-        if [ "${S24}" = "1" ]; then
-            echo "==> [6/8 gpuaddon] skipped (--s24: NativeAdrenoMetal is for Adreno, the S24 has Xclipse)"
-        else
-            stage_gpuaddon
-        fi
+        stage_gpuaddon
         stage_adt_tc
         stage_disk
         ;;
