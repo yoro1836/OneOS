@@ -95,7 +95,14 @@ if [ "${BOOT_VM}" = "1" ]; then
 fi
 
 echo "==> Drawing the iOS screen on the panel (hold Vol+ and Vol- 1.5 s to return)..."
-"${STAGE}/oneos-ios-drm" --host 127.0.0.1 --port "${VNC_PORT}" --drm /dev/dri/card0 &
+# The panel is on whichever card has the DSI connector (card1 on the S24, not card0 as on the S25).
+DRM_CARD="${DRM_CARD:-}"
+if [ -z "${DRM_CARD}" ]; then
+    c="$(ls /sys/class/drm 2>/dev/null | sed -n 's/^\(card[0-9]*\)-DSI-.*/\1/p' | head -n1)"
+    DRM_CARD="/dev/dri/${c:-card0}"
+fi
+echo "==> Panel card: ${DRM_CARD}"
+"${STAGE}/oneos-ios-drm" --host 127.0.0.1 --port "${VNC_PORT}" --drm "${DRM_CARD}" &
 DRM_PID=$!
 # The viewer keeps reconnecting if the VM goes away; end it then, so One UI comes back.
 VM_PID="$(cat "${STAGE}/crosvm.pid")"
