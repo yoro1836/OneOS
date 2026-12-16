@@ -39,7 +39,15 @@ done
 
 if [ "${USE_DOCKER}" = "1" ]; then
     IMAGE="${ONEOS_IOS_DOCKER_IMAGE:-oneos-ios-builder:24.04}"
-    docker build -t "${IMAGE}" -f "${REPO_ROOT}/ios/docker/Dockerfile" "${REPO_ROOT}/ios/docker"
+    # Tag the builder by its Dockerfile, so an unchanged Dockerfile reuses the image and a changed one builds a new one.
+    [ -n "${ONEOS_IOS_DOCKER_IMAGE:-}" ] || IMAGE="${IMAGE}-$(sha256sum "${REPO_ROOT}/ios/docker/Dockerfile" | cut -c1-12)"
+    # One-time: adopt the builder that was built before images were tagged by Dockerfile.
+    docker image inspect "${IMAGE}" >/dev/null 2>&1 || ! docker image inspect oneos-ios-builder:24.04 >/dev/null 2>&1 || docker tag oneos-ios-builder:24.04 "${IMAGE}"
+    if [ "${ONEOS_REBUILD_IMAGE:-0}" != 1 ] && docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+        echo "==> Reusing builder image ${IMAGE}"
+    else
+        docker build -t "${IMAGE}" -f "${REPO_ROOT}/ios/docker/Dockerfile" "${REPO_ROOT}/ios/docker"
+    fi
     exec docker run --rm \
         -u "$(id -u):$(id -g)" \
         -e JOBS="${JOBS}" \

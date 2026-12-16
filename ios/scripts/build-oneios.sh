@@ -58,6 +58,10 @@ case "${STAGE}" in
 esac
 
 IMAGE="${ONEOS_IOS_DOCKER_IMAGE:-oneos-ios-builder:24.04}"
+# Tag the builder by its Dockerfile, so an unchanged Dockerfile reuses the image and a changed one builds a new one.
+[ -n "${ONEOS_IOS_DOCKER_IMAGE:-}" ] || IMAGE="${IMAGE}-$(sha256sum "${REPO_ROOT}/ios/docker/Dockerfile" | cut -c1-12)"
+# One-time: adopt the builder that was built before images were tagged by Dockerfile.
+docker image inspect "${IMAGE}" >/dev/null 2>&1 || ! docker image inspect oneos-ios-builder:24.04 >/dev/null 2>&1 || docker tag oneos-ios-builder:24.04 "${IMAGE}"
 ONEIOS_DIR="${REPO_ROOT}/out/ios/src/OneiOS"
 SDK_ROOT="${REPO_ROOT}/out/ios/sdk"
 EFI_DIR="${REPO_ROOT}/out/ios/efi"
@@ -69,7 +73,14 @@ ROOT_VOL_UUID="BBA627F7-F5DC-47E9-BD09-F4186021465B"
 if [ "${IN_DOCKER}" = "0" ]; then
     mkdir -p "${ONEIOS_DIR}" "${SDK_ROOT}" "${EFI_DIR}" "${REPO_ROOT}/out/ios/verified-root" "${REPO_ROOT}/out/ios/cargo-home"
     echo "==> Ensuring builder image ${IMAGE}..."
-    docker build -t "${IMAGE}" -f "${REPO_ROOT}/ios/docker/Dockerfile" "${REPO_ROOT}/ios/docker"
+    if [ "${ONEOS_REBUILD_IMAGE:-0}" != 1 ] && docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+        echo "==> Reusing builder image ${IMAGE} (ONEOS_REBUILD_IMAGE=1 rebuilds it)"
+    else
+        docker build -t "${IMAGE}" -f "${REPO_ROOT}/ios/docker/Dockerfile" "${REPO_ROOT}/ios/docker"
+    fi
+    # Apple's IPSW parts live outside the build tree, so no rebuild, reset or tree cleanup can delete them.
+    IPSW_CACHE="${ONEOS_IPSW_CACHE:-${HOME}/oneos-ios-cache}/${BUILD_ID}"
+    mkdir -p "${IPSW_CACHE}" "${ONEIOS_DIR}/inputs/${BUILD_ID}"
     # Run as root inside ephemeral container so /usr/bin/{xcrun,plutil,codesign,csh} shims for XNU
     # can be installed cleanly without bubblewrap, then chown outputs back to host UID:GID on exit.
     HOST_UID="$(id -u)"
@@ -83,6 +94,7 @@ if [ "${IN_DOCKER}" = "0" ]; then
         -e ONEOS_WORK=/work \
         -v "${REPO_ROOT}:/repo" \
         -v "${ONEIOS_DIR}:/work" \
+        -v "${IPSW_CACHE}:/work/inputs/${BUILD_ID}" \
         -v "${SDK_ROOT}:/sdk" \
         -w /work \
         "${IMAGE}" \

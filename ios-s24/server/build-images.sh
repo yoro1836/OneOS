@@ -89,7 +89,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # Disk: what is still needed, minus Apple's parts that are already downloaded here.
-IN="${DIR}/out/ios/src/OneiOS/inputs/24A446"
+IN="${ONEOS_IPSW_CACHE:-${HOME}/oneos-ios-cache}/24A446"
 HAVE_GB=0
 [ -d "${IN}" ] && HAVE_GB="$(du -sk "${IN}" 2>/dev/null | awk '{print int($1/1048576)}' || true)"
 FREE_GB="$(df -Pk "$(dirname "${DIR}")" | awk 'NR==2 {print int($4/1048576)}')"
