@@ -295,6 +295,12 @@ stage_gpuaddon() {
     export IOS_SDK="/sdk/iPhoneOS27.0.sdk"
     (
         cd "${WORK}"
+        # The plug-in links against the iOS 27 .tbd stubs, which only an ld64 built with libtapi reads (the kernel's
+        # ld64 in out/toolchain has no TAPI). Build it once into out/ios-toolchain; later runs reuse it.
+        if [ ! -x "${WORK}/out/ios-toolchain/cctools/bin/ld" ]; then
+            echo "    building ld64 with .tbd support (scripts/setup/ios-toolchain.sh --ld, once)..."
+            JOBS="${JOBS}" bash scripts/setup/ios-toolchain.sh --ld
+        fi
         if [ ! -d "${WORK}/out/ios27-tbd" ]; then
             echo "    extracting dyld_shared_cache & generating .tbd stubs from systemos.img..."
             "${ONEIOS_TOOL}" ios tbds \
