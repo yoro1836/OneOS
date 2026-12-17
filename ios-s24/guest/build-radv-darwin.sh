@@ -125,6 +125,15 @@ if grep -q '^#if defined(__ANDROID__) || defined(__linux__)$' "${AC_LOG_H}"; the
     sed -i 's/^#if defined(__ANDROID__) || defined(__linux__)$/#if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)/' "${AC_LOG_H}"
     say "ac_xclipse_log.h: AC_XCLIPSE_LOGP on Darwin too"
 fi
+# Mesa's wsi entrypoint tables reference weak symbols that nothing defines; Apple's ld64 refuses them unless undefined
+# symbols are allowed, as Turnip's darwin patch does for its library (turnip-darwin-kmd.patch). Weak ones bind to NULL;
+# the self-binds are fixed after the link as Turnip's build does.
+RADV_MESON="${SRC}/src/amd/vulkan/meson.build"
+if ! grep -q "dynamic_lookup" "${RADV_MESON}"; then
+    sed -i "s/^    ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args,$/    ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args,\n    host_machine.system() == 'darwin' ? ['-Wl,-undefined,dynamic_lookup'] : [],/" "${RADV_MESON}"
+    grep -q "dynamic_lookup" "${RADV_MESON}" || { echo "radv-darwin: the link_args line of src/amd/vulkan/meson.build moved" >&2; exit 1; }
+    say "radv meson.build: undefined weak symbols allowed on Darwin"
+fi
 
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
