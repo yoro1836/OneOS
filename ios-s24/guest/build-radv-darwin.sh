@@ -110,6 +110,15 @@ if ! grep -q '^#if TARGET_OS_OSX$' "${WSI_M}"; then
     say "wsi_common_metal_layer.m: displaySyncEnabled for macOS only"
 fi
 
+# The Xclipse code includes <android/log.h> and <sys/system_properties.h> without a guard. radv-xclipse's
+# own stand-ins (include/xclipse_linux_compat: logs to stderr, properties read as environment variables)
+# are turned on only for a Linux host; turn them on for Darwin too.
+MESON_TOP="${SRC}/meson.build"
+if grep -q "^if not with_platform_android and host_machine.system() == 'linux'$" "${MESON_TOP}"; then
+    sed -i "s/^if not with_platform_android and host_machine.system() == 'linux'$/if not with_platform_android and host_machine.system() in ['linux', 'darwin']/" "${MESON_TOP}"
+    say "meson.build: xclipse_linux_compat headers for Darwin too"
+fi
+
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
     cat <<EOF
