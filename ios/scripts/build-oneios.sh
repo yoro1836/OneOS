@@ -323,7 +323,15 @@ stage_gpuaddon() {
                 --out "${WORK}/out/userland-rt"
         fi
     )
-    cp -f "${WORK}/out/userland-rt/NativeAdrenoMetal.gpuaddon" "${EFI}/kernel.kc.gpuaddon"
+    if [ "${S24}" = "1" ]; then
+        # S24: iOS's own log on the console (sbsa.log): OneiOS's oneios-oslog and its launchd job ride in the addon.
+        local s24_addon="${WORK}/out/userland-rt/oneos-s24.gpuaddon"
+        (cd "${WORK}" && bash "${REPO}/ios-s24/guest/add-oslog.sh" "${WORK}" \
+            "${WORK}/out/userland-rt/NativeAdrenoMetal.gpuaddon" "${s24_addon}")
+        cp -f "${s24_addon}" "${EFI}/kernel.kc.gpuaddon"
+    else
+        cp -f "${WORK}/out/userland-rt/NativeAdrenoMetal.gpuaddon" "${EFI}/kernel.kc.gpuaddon"
+    fi
     ls -lh "${EFI}/kernel.kc.gpuaddon"
 }
 
@@ -333,6 +341,10 @@ stage_adt_tc() {
     local dt_bin="${WORK}/out/kernel-inputs/${BUILD_ID}/devicetree.bin"
     local trust_dir="${WORK}/out/image-gunyah/${BUILD_ID}/trust"
     local cdhashes="${WORK}/out/userland-rt/NativeAdrenoMetal.gpuaddon.cdhashes"
+    # S24: the addon on the disk is oneos-s24.gpuaddon (the plug-in's plus oneios-oslog); its list has both.
+    if [ "${S24}" = "1" ] && [ -f "${WORK}/out/userland-rt/oneos-s24.gpuaddon.cdhashes" ]; then
+        cdhashes="${WORK}/out/userland-rt/oneos-s24.gpuaddon.cdhashes"
+    fi
     [ -f "${dt_bin}" ] || { echo "ERROR: missing ${dt_bin}; run --stage images first" >&2; exit 1; }
 
     python3 "${WORK}/external/UniXNU-droidvm/scripts/make-droidvm-adt.py" \
