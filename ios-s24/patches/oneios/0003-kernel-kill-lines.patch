@@ -1,17 +1,45 @@
-OneOS S24: one console line for every signal one process sends another with kill(2), and for every
-terminate_with_reason (RunningBoard, FrontBoard, launchd), in the native-EL1 kernel:
+OneOS S24: one console line for every signal one process sends another with kill(2), for a SIGTERM or SIGABRT a
+process sends itself (kill(2) or pthread_kill: raise, abort), and for every terminate_with_reason (RunningBoard,
+FrontBoard, launchd), in the native-EL1 kernel:
   oneios-kill: launchd[1] -> backboardd[334]: signal 15 (kill)
+  oneios-kill: backboardd[61] -> backboardd[61]: signal 15 (pthread_kill)
   oneios-kill: runningboardd[29] -> SpringBoard[337]: namespace 15 code 0x... flags 0x...: "backboardd respawn"
 OneiOS hosted 0100 (kern_sig.c), without its XNU_HOSTED guard and for every signal, not SIGKILL alone.
-Checked: applies to xnu-12377.121.6 bsd/kern/kern_sig.c with no fuzz; at most 600 lines a boot.
+And: with no oneios-init in the seed, the launch policy starts the boot addon's OneiOS oneios-oslog
+(/private/var/ngpu/oneios/bin/oneios-oslog -o /dev/console) as it would the manager, because launchd 27 takes jobs
+from its signed cache only and ignored the addon's LaunchDaemons plist (2026-12-17 boot: Apple's IOMFB_FDR_Loader ran).
+Checked: applies to xnu-12377.121.6 bsd/kern/kern_sig.c and to phase5b's oneios_hosted_root.c with no fuzz;
+at most 600 lines a boot.
 
 --- /dev/null
 +++ b/kernel/device/patches/xnu-12377/oneos-s24-kill-lines.patch
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,120 @@
 +diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 +--- a/bsd/kern/kern_sig.c
 ++++ b/bsd/kern/kern_sig.c
-+@@ -1377,6 +1377,48 @@
++@@ -1100,6 +1100,7 @@
++ }
++ 
++ 
+++static bool hosted_kill_line_ok(void);   /* OneOS S24: below, with kill() */
++ int
++ __pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
++     __unused int32_t *retval)
++@@ -1138,6 +1139,13 @@
++ 		goto out;
++ 	}
++ 
+++	if (signum == SIGTERM || signum == SIGABRT) {   /* OneOS S24: a thread's own SIGTERM or SIGABRT (pthread_kill, raise, abort) */
+++		proc_t to = (proc_t)get_bsdtask_info(get_threadtask(target_act));
+++		if (to && hosted_kill_line_ok()) {
+++			printf("oneios-kill: %s[%d] -> %s[%d]: signal %d (pthread_kill)\n", proc_best_name(p), proc_getpid(p),
+++			    proc_best_name(to), proc_getpid(to), signum);
+++		}
+++	}
++ 	if (signum) {
++ 		psignal_uthread(target_act, signum);
++ 	}
++@@ -1377,6 +1385,48 @@
 + 	return 0;
 + }
 + 
@@ -60,18 +88,18 @@ Checked: applies to xnu-12377.121.6 bsd/kern/kern_sig.c with no fuzz; at most 60
 + int
 + kill(proc_t cp, struct kill_args *uap, __unused int32_t *retval)
 + {
-+@@ -1407,6 +1451,10 @@
++@@ -1407,6 +1457,10 @@
 + 			proc_rele(p);
 + 			return EPERM;
 + 		}
-++		if (uap->signum && p != cp && hosted_kill_line_ok()) {          /* OneOS S24: who signals whom */
+++		if (uap->signum && (p != cp || uap->signum == SIGTERM || uap->signum == SIGABRT) && hosted_kill_line_ok()) {   /* OneOS S24: who signals whom */
 ++			printf("oneios-kill: %s[%d] -> %s[%d]: signal %d (kill)\n", proc_best_name(cp), proc_getpid(cp), proc_best_name(p),
 ++			    proc_getpid(p), uap->signum);
 ++		}
 + 		if (uap->signum) {
 + 			psignal(p, uap->signum);
 + 		}
-+@@ -1601,6 +1651,7 @@
++@@ -1601,6 +1655,7 @@
 + 
 + 	signal_reason = build_userspace_exit_reason(reason_namespace, reason_code, payload, payload_size,
 + 	    reason_string, (reason_flags | OS_REASON_FLAG_NO_CRASHED_TID));
@@ -79,6 +107,33 @@ Checked: applies to xnu-12377.121.6 bsd/kern/kern_sig.c with no fuzz; at most 60
 + 
 + 	if (target_pid == proc_getpid(cur_proc)) {
 + 		/*
++diff --git a/bsd/kern/oneios_hosted_root.c b/bsd/kern/oneios_hosted_root.c
++--- a/bsd/kern/oneios_hosted_root.c
+++++ b/bsd/kern/oneios_hosted_root.c
++@@ -1267,6 +1267,23 @@
++ 	uint64_t deadline;
++ 	int pid = 0, error;
++ 	if (!oneios_exists(path)) {
+++		/* OneOS S24: no service manager in the seed, but the boot addon may carry OneiOS's oneios-oslog. launchd 27
+++		 * starts jobs from its signed cache only, so the kernel starts it, as it would the manager (which then also
+++		 * gets its bootstrap port), and iOS's own log goes to the console (sbsa.log). */
+++		static const char oslog[] = "/private/var/ngpu/oneios/bin/oneios-oslog";
+++		const char *const oslog_argv[] = {oslog, "-o", "/dev/console", NULL};
+++		if (oneios_exists(oslog)) {
+++			error = oneios_spawn(p, scratch, oslog_argv, &pid);
+++			printf("OneiOS launch policy: %s -o /dev/console: status %d, pid %d\n", oslog, error, pid);
+++			if (!error) {
+++				oneios_service_manager_pid = pid;
+++				oneios_bootstrap_call = thread_call_allocate(oneios_bootstrap_adopt, NULL);
+++				if (oneios_bootstrap_call) {
+++					clock_interval_to_deadline(2, NSEC_PER_SEC, &deadline);
+++					thread_call_enter_delayed(oneios_bootstrap_call, deadline);
+++				}
+++			}
+++		}
++ 		return ENOENT;          /* a seed built without the helpers (no iOS SDK on the build machine) */
++ 	}
++ 	if ((error = oneios_spawn(p, scratch, argv, &pid))) {
 --- a/kernel/device/patches/xnu-12377/series
 +++ b/kernel/device/patches/xnu-12377/series
 @@ -47,3 +47,4 @@

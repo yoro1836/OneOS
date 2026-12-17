@@ -91,6 +91,7 @@ if [ "${IN_DOCKER}" = "0" ]; then
         -e HOST_GID="${HOST_GID}" \
         -e JOBS="${JOBS}" \
         -e ONEOS_S24="${S24:-0}" \
+        -e ONEOS_REBUILD_IMAGES="${ONEOS_REBUILD_IMAGES:-0}" \
         -e ONEOS_REPO=/repo \
         -e ONEOS_WORK=/work \
         -v "${REPO_ROOT}:/repo" \
@@ -213,6 +214,12 @@ stage_fetch() {
 
 stage_images() {
     echo "==> [2/8 images] Fetching 24A446 Apple IPSW inputs & building Gunyah APFS images..."
+    # The image step refuses a non-empty output folder: reuse a finished set (ONEOS_REBUILD_IMAGES=1 rebuilds it).
+    if [ "${ONEOS_REBUILD_IMAGES:-0}" != 1 ] && [ -s "${WORK}/out/image-gunyah/${BUILD_ID}/systemos.img" ] &&
+        [ -s "${WORK}/out/kernel-inputs/${BUILD_ID}/devicetree.bin" ]; then
+        echo "    reusing out/image-gunyah/${BUILD_ID} (ONEOS_REBUILD_IMAGES=1 rebuilds it)"
+        return 0
+    fi
     ensure_oneios_tool
     mkdir -p "${WORK}/inputs/${BUILD_ID}" "${WORK}/out/image-gunyah/${BUILD_ID}"
     (
