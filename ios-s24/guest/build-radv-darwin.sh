@@ -102,6 +102,14 @@ done
 grep -q '#define VK_HEADER_VERSION 368$' "${SRC}/include/vulkan/vulkan_core.h" \
     || { echo "radv-darwin: vulkan_core.h is not VK_HEADER_VERSION 368: update VK_HEADERS_TAG" >&2; exit 1; }
 
+# Mesa's Metal WSI sets CAMetalLayer.displaySyncEnabled, which the iOS SDK marks unavailable (macOS only; iOS
+# always syncs to the display). Keep those lines for macOS only. RADV here never presents through this WSI.
+WSI_M="${SRC}/src/vulkan/wsi/wsi_common_metal_layer.m"
+if ! grep -q '^#if TARGET_OS_OSX$' "${WSI_M}"; then
+    sed -i 's/^\( *\)\(metal_layer\.displaySyncEnabled = !enable_immediate;\)$/#if TARGET_OS_OSX\n\1\2\n#endif/' "${WSI_M}"
+    say "wsi_common_metal_layer.m: displaySyncEnabled for macOS only"
+fi
+
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
     cat <<EOF
