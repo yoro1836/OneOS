@@ -1,0 +1,81 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] amdgpu: whole-page guest BOs, and no res_id 0 in the hash table
+
+RADV asks GEM_NEW for sizes like 4544 bytes. The kernel rounds every BO to whole
+pages and RADV maps it so (an 8 KiB VA range), but the guest-page path kept the
+exact size and refused it as "not whole pages", so RESOURCE_CREATE_BLOB failed
+and every submit that used the BO failed with -EINVAL.
+
+Keep a GEM_NEW object's size in whole pages, and take the last guest segment's
+page whole when it gives only the blob's own length.
+
+An object whose blob never came has res_id 0. Freeing it at context teardown
+looked 0 up in the resource table, a reserved key of mesa's hash table, and the
+assert took crosvm down. Never look 0 up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 886d647..ee5ea73 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -531,7 +531,10 @@ amdgpu_renderer_set_guest_blob_iov(struct virgl_context *vctx, uint64_t blob_id,
+    uint64_t covered = 0;
+    for (uint32_t i = 0; i < iov_count && covered < size; i++) {
+       const uintptr_t base = (uintptr_t)iov[i].iov_base;
+-      const uint64_t len = MIN2((uint64_t)iov[i].iov_len, size - covered);
++      /* The guest backs a blob with whole pages; its last segment may give only the blob's
++       * own length, so take that page whole.
++       */
++      const uint64_t len = MIN2(ALIGN_POT((uint64_t)iov[i].iov_len, page), size - covered);
+       if (!len)
+          continue;
+       if ((base | len) & (page - 1)) {
+@@ -832,7 +835,11 @@ amdgpu_ccmd_gem_new(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    /* Guest-page mode: record the request; the BO is made when the blob with this blob_id
+     * comes, on the guest's pages or (a HOST3D blob) allocated here.
+     */
+-   struct amdgpu_object *obj = amdgpu_object_create(NULL, req->r.alloc_size);
++   /* The kernel makes every BO whole pages, and RADV maps it so (a 4544-byte BO gets an
++    * 8 KiB VA range): keep the object's size in whole pages too, so its guest pages and
++    * BO_VA_OP on it agree with what amdgpu itself would do.
++    */
++   struct amdgpu_object *obj = amdgpu_object_create(NULL, ALIGN_POT(req->r.alloc_size, 4096));
+    if (obj == NULL) {
+       ret = -ENOMEM;
+       goto alloc_failed;
+diff --git a/src/drm/drm_context.c b/src/drm/drm_context.c
+index 028114b..fad44cb 100644
+--- a/src/drm/drm_context.c
++++ b/src/drm/drm_context.c
+@@ -227,7 +227,10 @@ drm_context_submit_cmd(struct virgl_context *vctx, const void *_buffer, size_t s
+ static void
+ drm_context_remove_object(struct drm_context *dctx, struct drm_object *obj)
+ {
+-   if (drm_context_res_id_unused(dctx, obj->res_id))
++   /* An object whose blob never came (its RESOURCE_CREATE_BLOB failed) has no res_id, and
++    * 0 is a reserved key of the hash table.
++    */
++   if (!obj->res_id || drm_context_res_id_unused(dctx, obj->res_id))
+       return;
+ 
+    _mesa_hash_table_remove_key(dctx->resource_table, (void *)(uintptr_t)obj->res_id);
+@@ -494,6 +497,9 @@ drm_context_object_set_res_id(struct drm_context *dctx,
+ struct drm_object *
+ drm_context_get_object_from_res_id(struct drm_context *dctx, uint32_t res_id)
+ {
++   /* 0 is no resource, and a reserved key of the hash table: the guest can still send it. */
++   if (!res_id)
++      return NULL;
+    const struct hash_entry *entry = _mesa_hash_table_search(dctx->resource_table, (void *)(uintptr_t)res_id);
+    return likely(entry) ? entry->data : NULL;
+ }
+@@ -501,5 +507,8 @@ drm_context_get_object_from_res_id(struct drm_context *dctx, uint32_t res_id)
+ bool
+ drm_context_res_id_unused(struct drm_context *dctx, uint32_t res_id)
+ {
++   /* 0 is never a usable res_id (and a reserved key of the hash table). */
++   if (!res_id)
++      return false;
+    return !_mesa_hash_table_search(dctx->resource_table, (void *)(uintptr_t)res_id);
+ }
