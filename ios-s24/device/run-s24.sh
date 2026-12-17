@@ -104,6 +104,12 @@ if [ "${GPU}" = "1" ]; then
         # The guest's pages go to sgpu as userptr objects; no udmabuf is made (see
         # ios-s24/crosvm/patches/crosvm-s24-gpu-udmabuf-optional.patch).
         export CROSVM_NO_UDMABUF=1
+        # A small pre-shared pool for the amdgpu contexts' shmem (the 16 KiB buffer the host
+        # answers commands in). On virtio-mmio crosvm can map a host blob into the guest only
+        # from a pool made at boot; a plain memfd shmem is refused and RADV never gets its
+        # device (see ios-s24/crosvm/patches/virglrenderer-s24-0002-amdgpu-shmem-in-pool.patch).
+        # Comes out of --mem; the first 2 MiB stay unused as a guard.
+        export NCTX_DRM2KGSL_POOL_MB="${DRM_POOL_MB:-16}"
         GPU_ARGS="--virtio-mmio-gpu --gpu backend=virglrenderer,context-types=drm,udmabuf=true,displays=[[mode=windowed[${GUEST_W},${GUEST_H}]]]"
         VNC_SCREEN=gpu-0
     else

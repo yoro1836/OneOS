@@ -1,0 +1,171 @@
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 3d53bf3..886d647 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "amdgpu_renderer.h"
++#include "drm2kgsl/drm2kgsl_renderer.h"
+ 
+ #include "pipe/p_state.h"
+ #include "util/anon_file.h"
+@@ -90,6 +91,10 @@ struct amdgpu_context {
+ 
+    struct hash_table_u64 *id_to_ctx;
+ 
++   /* The shmem came from crosvm's pre-shared pool (drm2kgsl_arena_get_shmem_blob). */
++   bool shmem_arena_backed;
++   uint64_t shmem_arena_offset;
++
+    uint32_t timeline_count;
+    struct drm_timeline timelines[];
+ };
+@@ -248,6 +253,12 @@ amdgpu_renderer_destroy(struct virgl_context *vctx)
+       free((char*)ctx->timelines[i].name);
+    }
+ 
++   if (ctx->shmem_arena_backed) {
++      drm2kgsl_arena_put_shmem_blob(dctx, ctx->shmem_arena_offset);
++      ctx->shmem = NULL;
++      ctx->shmem_arena_backed = false;
++   }
++
+    drm_context_deinit(&ctx->base);
+ 
+    if (ctx->id_to_ctx)
+@@ -647,8 +658,18 @@ amdgpu_renderer_get_blob(struct virgl_context *vctx, uint32_t res_id, uint64_t b
+       char name[64];
+       snprintf(name, 64, "amdgpu-shmem-%s", ctx->debug_name);
+ 
+-      int ret = drm_context_get_shmem_blob(dctx, name, sizeof(*ctx->shmem),
+-                                           blob_size, blob_flags, blob);
++      /* On virtio-mmio crosvm can map a host blob into the guest only from a pool it
++       * shared at boot, so take the shmem from that pool when there is one. */
++      uint64_t arena_offset;
++      int ret = drm2kgsl_arena_get_shmem_blob(dctx, sizeof(*ctx->shmem), blob_size,
++                                              blob_flags, blob, &arena_offset);
++      if (!ret) {
++         ctx->shmem_arena_backed = true;
++         ctx->shmem_arena_offset = arena_offset;
++      } else if (ret == -ENODEV) {
++         ret = drm_context_get_shmem_blob(dctx, name, sizeof(*ctx->shmem),
++                                          blob_size, blob_flags, blob);
++      }
+       if (ret)
+          return ret;
+ 
+diff --git a/src/drm/drm2kgsl/drm2kgsl_renderer.c b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+index ac64bd2..b252714 100644
+--- a/src/drm/drm2kgsl/drm2kgsl_renderer.c
++++ b/src/drm/drm2kgsl/drm2kgsl_renderer.c
+@@ -3346,6 +3346,81 @@ kgsl_get_arena_shmem_blob(struct kgsl_context *kctx, uint64_t blob_size,
+    return 0;
+ }
+ 
++/* The same arena shmem for another native context. A context type that is not KGSL (amdgpu on
++ * the Xclipse host) still runs inside crosvm on virtio-mmio, where MAP_BLOB can hand the guest
++ * only memory that sits in a pool it shared at boot: a memfd shmem is answered with ErrUnspec and
++ * the guest driver never gets its device. When crosvm made a Drm2KgslPool, carve the shmem from it
++ * here so the map answers MAP_INFO_POOL. Returns -ENODEV when there is no arena; the caller then
++ * falls back to drm_context_get_shmem_blob(). */
++int
++drm2kgsl_arena_get_shmem_blob(struct drm_context *dctx, size_t shmem_size, uint64_t blob_size,
++                              uint32_t blob_flags, struct virgl_context_blob *blob,
++                              uint64_t *out_offset)
++{
++   if (!kgsl_blob_arena_init())
++      return -ENODEV;
++
++   if (blob_flags != VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) {
++      drm_err("invalid blob_flags: 0x%x", blob_flags);
++      return -EINVAL;
++   }
++   if (dctx->shmem || dctx->blob_size) {
++      drm_err("there can be only one!");
++      return -EINVAL;
++   }
++   if (blob_size < shmem_size || blob_size > UINT32_MAX) {
++      drm_err("invalid blob size 0x%" PRIx64, blob_size);
++      return -EINVAL;
++   }
++
++   int fd = os_dupfd_cloexec(g_blob_arena.fd);
++   if (fd < 0) {
++      drm_err("arena dup failed: %s", strerror(errno));
++      return -ENOMEM;
++   }
++
++   uint64_t offset;
++   if (!kgsl_blob_arena_alloc(blob_size, &offset)) {
++      drm_err("arena exhausted for shmem blob (size=0x%" PRIx64 ")", blob_size);
++      close(fd);
++      return -ENOMEM;
++   }
++
++   uint8_t *ptr = g_blob_arena.host_va + offset;
++   memset(ptr, 0, blob_size);
++
++   dctx->shmem = (struct vdrm_shmem *)ptr;
++   dctx->shmem->rsp_mem_offset = shmem_size;
++   dctx->rsp_mem = ptr + shmem_size;
++   dctx->rsp_mem_sz = blob_size - shmem_size;
++   dctx->blob_size = blob_size;
++
++   blob->type = VIRGL_RESOURCE_FD_SHM;
++   blob->u.fd = fd;
++   blob->map_ptr = ptr;
++   blob->fd_offset = g_blob_arena.fd_offset + offset;
++   blob->map_info = VIRGL_RENDERER_MAP_CACHE_CACHED;
++
++   *out_offset = offset;
++   drm_log("shmem blob from the pre-shared arena: off=0x%" PRIx64 " size=0x%" PRIx64,
++           offset, blob_size);
++   return 0;
++}
++
++/* Give back a shmem that drm2kgsl_arena_get_shmem_blob() carved, and detach it, so that
++ * drm_context_deinit() does not munmap a hole into the long-lived arena mapping. */
++void
++drm2kgsl_arena_put_shmem_blob(struct drm_context *dctx, uint64_t offset)
++{
++   if (!dctx->shmem)
++      return;
++   kgsl_blob_arena_free(offset, dctx->blob_size);
++   dctx->shmem = NULL;
++   dctx->rsp_mem = NULL;
++   dctx->rsp_mem_sz = 0;
++   dctx->blob_size = 0;
++}
++
+ /* Park the VMM's dma-buf for the guest-allocated blob whose get_blob() comes next. */
+ static int
+ drm2kgsl_renderer_set_guest_blob_fd(struct virgl_context *vctx, uint64_t blob_id, int fd)
+diff --git a/src/drm/drm2kgsl/drm2kgsl_renderer.h b/src/drm/drm2kgsl/drm2kgsl_renderer.h
+index 6c1b71a..443dae7 100644
+--- a/src/drm/drm2kgsl/drm2kgsl_renderer.h
++++ b/src/drm/drm2kgsl/drm2kgsl_renderer.h
+@@ -22,6 +22,7 @@
+ #define KGSL_RENDERER_H_
+ 
+ #include <stddef.h>
++#include <stdint.h>
+ 
+ #include "drm_hw.h"
+ 
+@@ -39,4 +40,15 @@ int drm2kgsl_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset);
+ struct virgl_context *drm2kgsl_renderer_create(int fd, size_t debug_len,
+                                            const char *debug_name);
+ 
++/* Shmem control buffers carved from crosvm's pre-shared Drm2KgslPool, for other native
++ * contexts (amdgpu). get returns -ENODEV when crosvm made no pool. */
++struct drm_context;
++struct virgl_context_blob;
++
++int drm2kgsl_arena_get_shmem_blob(struct drm_context *dctx, size_t shmem_size,
++                                  uint64_t blob_size, uint32_t blob_flags,
++                                  struct virgl_context_blob *blob, uint64_t *out_offset);
++
++void drm2kgsl_arena_put_shmem_blob(struct drm_context *dctx, uint64_t offset);
++
+ #endif /* KGSL_RENDERER_H_ */
