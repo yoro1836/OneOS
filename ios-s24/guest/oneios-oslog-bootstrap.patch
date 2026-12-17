@@ -1,0 +1,59 @@
+OneOS S24: oneios-oslog started by the kernel before launchd has no bootstrap port, so libxpc never reaches logd
+(2026-12-17 boot: "localStore prepare failed (Connection to logd failed)" and then nothing). The kernel hands the
+task launchd's port about a minute later ("the service manager (pid 2) has a bootstrap port"), but libxpc has
+already started without it. Wait for the port, then exec again. Every tenth prepare failure also goes to the console.
+
+diff --git a/userland/helpers/oneios-oslog.m b/userland/helpers/oneios-oslog.m
+index 55b4726..bb925a2 100644
+--- a/userland/helpers/oneios-oslog.m
++++ b/userland/helpers/oneios-oslog.m
+@@ -34,6 +34,7 @@
+ #import <objc/runtime.h>
+ 
+ #include <dlfcn.h>
++#include <mach/mach.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -745,7 +746,7 @@ static void prepare_store_poll(void) {
+               g_prepare_failures++;
+               if (g_prepare_failures == 1 || (g_prepare_failures % 10) == 0) {
+                 const char *desc = error ? [[error localizedDescription] UTF8String] : "nil source";
+-                say(g_prepare_failures == 1,
++                say(true,   /* OneOS S24: every tenth failure on the console too */
+                     "oneios-oslog: localStore prepare failed (%s); retrying in %ds",
+                     desc ? desc : "unknown", g_poll_sec);
+               }
+@@ -1083,7 +1084,32 @@ static void usage(FILE *f) {
+   fprintf(f, "usage: oneios-oslog [-o PATH | --stdout] [--all] [--poll-sec N] [--live] [--predicate PRED]\n");
+ }
+ 
++// OneOS S24: the kernel starts this helper while launchd is being exec'd, so it has no bootstrap port and libxpc
++// can never reach logd ("Connection to logd failed" forever). The kernel gives the task launchd's port later
++// (oneios_bootstrap_adopt), but libxpc has already started without it, so wait for the port and exec again.
++static void oneos_wait_bootstrap_then_reexec(char **argv) {
++  mach_port_t port = MACH_PORT_NULL;
++  if (task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &port) == KERN_SUCCESS && MACH_PORT_VALID(port)) {
++    mach_port_deallocate(mach_task_self(), port);
++    return;  // started with one (by launchd or after the exec below)
++  }
++  say(true, "oneios-oslog: no bootstrap port yet; waiting for the kernel to give launchd's");
++  for (int i = 0; i < 900; i++) {  // up to 30 minutes, as the kernel tries
++    sleep(2);
++    port = MACH_PORT_NULL;
++    if (task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &port) == KERN_SUCCESS && MACH_PORT_VALID(port)) {
++      mach_port_deallocate(mach_task_self(), port);
++      say(true, "oneios-oslog: bootstrap port after %d s; exec again so libxpc uses it", (i + 1) * 2);
++      execv(argv[0], argv);
++      say(true, "oneios-oslog: exec %s failed (%s); going on without it", argv[0], strerror(errno));
++      return;
++    }
++  }
++  say(true, "oneios-oslog: still no bootstrap port after 30 min; going on without it");
++}
++
+ int main(int argc, char **argv) {
++  oneos_wait_bootstrap_then_reexec(argv);
+   @autoreleasepool {
+     bool opt_disabled = false;
+     bool opt_all = false;

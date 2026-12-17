@@ -21,6 +21,15 @@ ADDON_OUT="$3"
 HELPERS="${WORK}/out/oneos-s24-helpers"
 TREE="${WORK}/out/oneos-s24-oslog-tree"
 
+# The kernel starts oneios-oslog before launchd: it waits for its bootstrap port and execs again (once per tree).
+PATCH="$(cd "$(dirname "$0")" && pwd)/oneios-oslog-bootstrap.patch"
+if git -C "${WORK}" apply --reverse --check "${PATCH}" 2>/dev/null; then
+    echo "    oneios-oslog bootstrap patch already applied"
+else
+    git -C "${WORK}" apply "${PATCH}"
+    echo "    applied oneios-oslog-bootstrap.patch"
+fi
+
 echo "    building OneiOS's guest helpers (oneios-oslog)..."
 (cd "${WORK}" && "${ONEIOS_TOOL}" build helpers core "${HELPERS}")
 [ -s "${HELPERS}/oneios-oslog" ] || { echo "ERROR: ${HELPERS}/oneios-oslog not built" >&2; exit 1; }
