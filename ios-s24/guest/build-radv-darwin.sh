@@ -81,6 +81,27 @@ if [ ! -d "${SRC}/.git" ]; then
     say "radv-xclipse ${RADV_XCLIPSE_COMMIT:0:12} with $(ls "${PATCHES}"/*.patch | wc -l) patches"
 fi
 
+# radv-xclipse drops the Apple and beta Vulkan headers, but -Dplatforms=macos (VK_USE_PLATFORM_MACOS_MVK,
+# VK_USE_PLATFORM_METAL_EXT) and VK_ENABLE_BETA_EXTENSIONS make vulkan.h include them. Take them from
+# Vulkan-Headers at the version of its vulkan_core.h (368); each is fetched once into DL and kept.
+VK_HEADERS_TAG="v1.4.368"
+for h in "vulkan_macos.h 6bd832753102e6a18212afa294df2bfe49cdccb726282270cbb6503b0bfb6a2d" \
+         "vulkan_metal.h 93882a97a396f7189b7cd26e04225287dba075f8725f2d38d3ac092e52e12c8d" \
+         "vulkan_beta.h 62c25bdfe8acba90b779ad1212c6983382a42ce5088a8dd77fef2429817d3e88"; do
+    set -- ${h}
+    [ -f "${SRC}/include/vulkan/${1}" ] && continue
+    if [ ! -f "${DL}/${1}" ]; then
+        say "fetching ${1} (Vulkan-Headers ${VK_HEADERS_TAG})"
+        curl -fsSL -o "${DL}/${1}.part" \
+            "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/${VK_HEADERS_TAG}/include/vulkan/${1}"
+        mv "${DL}/${1}.part" "${DL}/${1}"
+    fi
+    echo "${2}  ${DL}/${1}" | sha256sum -c --quiet - || { echo "radv-darwin: ${DL}/${1}: wrong sha256" >&2; exit 1; }
+    cp -f "${DL}/${1}" "${SRC}/include/vulkan/${1}"
+done
+grep -q '#define VK_HEADER_VERSION 368$' "${SRC}/include/vulkan/vulkan_core.h" \
+    || { echo "radv-darwin: vulkan_core.h is not VK_HEADER_VERSION 368: update VK_HEADERS_TAG" >&2; exit 1; }
+
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
     cat <<EOF
