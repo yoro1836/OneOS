@@ -134,6 +134,29 @@ if ! grep -q "dynamic_lookup" "${RADV_MESON}"; then
     grep -q "dynamic_lookup" "${RADV_MESON}" || { echo "radv-darwin: the link_args line of src/amd/vulkan/meson.build moved" >&2; exit 1; }
     say "radv meson.build: undefined weak symbols allowed on Darwin"
 fi
+# Mesa's Metal WSI uses CoreGraphics' colour spaces (CGColorSpaceCreateWithName, kCGColorSpace*), which Turnip's
+# darwin patch links through appleframeworks; RADV links nothing for them, so with dynamic_lookup they stay unbound
+# and the bundle check refuses them. Link CoreGraphics as Turnip does.
+if ! grep -q "CoreGraphics" "${RADV_MESON}"; then
+    sed -i "s/\['-Wl,-undefined,dynamic_lookup'\]/['-Wl,-undefined,dynamic_lookup', '-Wl,-framework,CoreGraphics']/" "${RADV_MESON}"
+    grep -q "CoreGraphics" "${RADV_MESON}" || { echo "radv-darwin: the dynamic_lookup line of src/amd/vulkan/meson.build moved" >&2; exit 1; }
+    say "radv meson.build: CoreGraphics linked on Darwin"
+fi
+# wsi_common_drm.c calls drmDevicesEqual, which the Darwin libdrm stand-in (src/oneios/oneios_drm.c) lacks. Its
+# descriptors all mean the process's one GPU, so two devices it gives are the same device.
+ONEIOS_DRM_C="${SRC}/src/oneios/oneios_drm.c"
+if ! grep -q "^drmDevicesEqual(" "${ONEIOS_DRM_C}"; then
+    cat >> "${ONEIOS_DRM_C}" <<'DRMEOF'
+
+/* radv-darwin: wsi_common_drm_devices_equal. Every device this file gives is the process's one GPU. */
+int
+drmDevicesEqual(drmDevicePtr a, drmDevicePtr b)
+{
+   return a && b && a->bustype == b->bustype;
+}
+DRMEOF
+    say "oneios_drm.c: drmDevicesEqual"
+fi
 
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
