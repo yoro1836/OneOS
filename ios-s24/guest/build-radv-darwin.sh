@@ -118,6 +118,13 @@ if grep -q "^if not with_platform_android and host_machine.system() == 'linux'$"
     sed -i "s/^if not with_platform_android and host_machine.system() == 'linux'$/if not with_platform_android and host_machine.system() in ['linux', 'darwin']/" "${MESON_TOP}"
     say "meson.build: xclipse_linux_compat headers for Darwin too"
 fi
+# ac_xclipse_log.h defines AC_XCLIPSE_LOGP only for Android and Linux, though RADV calls it everywhere; with the
+# stand-ins above it works on Darwin too.
+AC_LOG_H="${SRC}/src/amd/common/ac_xclipse_log.h"
+if grep -q '^#if defined(__ANDROID__) || defined(__linux__)$' "${AC_LOG_H}"; then
+    sed -i 's/^#if defined(__ANDROID__) || defined(__linux__)$/#if defined(__ANDROID__) || defined(__linux__) || defined(__APPLE__)/' "${AC_LOG_H}"
+    say "ac_xclipse_log.h: AC_XCLIPSE_LOGP on Darwin too"
+fi
 
 # Cross file: ios-clang for C, C++ and Objective-C (the Metal WSI); llvm-ar; the stubs' strip.
 cross_file() {
