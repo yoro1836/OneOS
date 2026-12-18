@@ -275,6 +275,27 @@ static int drm_atomic_setup(kms_ctx_t *d) {
     struct drm_mode_create_blob blob = {.data = (uint64_t)(uintptr_t)&d->mode, .length = sizeof(d->mode)};
     if (xioctl(d->fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) < 0) { perror("CREATEPROPBLOB"); return -1; }
     d->mode_blob = blob.blob_id;
+    /* Stopping One UI's composer turns the panel off (panel_display_off_seq) but leaves the CRTC
+     * enable=1 in self-refresh (active=0). An ACTIVE=1 commit from there takes the self-refresh
+     * exit path, where the Exynos DECON sets bypass_panel and never runs the panel's display-on
+     * sequence. Switch the pipe fully off first so the next commit is a real off->on enable. */
+    if (!getenv("ONEOS_DRM_NO_OFF")) {
+        uint32_t objs[3] = {d->conn_id, d->crtc_id, d->plane_id}, counts[3] = {1, 2, 2};
+        uint32_t props[5] = {d->k_crtc_id, d->c_active, d->c_mode_id, d->p_fb_id, d->p_crtc_id};
+        uint64_t vals[5] = {0, 0, 0, 0, 0};
+        struct drm_mode_atomic off = {0};
+        off.flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
+        off.count_objs = 3;
+        off.objs_ptr = (uint64_t)(uintptr_t)objs;
+        off.count_props_ptr = (uint64_t)(uintptr_t)counts;
+        off.props_ptr = (uint64_t)(uintptr_t)props;
+        off.prop_values_ptr = (uint64_t)(uintptr_t)vals;
+        if (xioctl(d->fd, DRM_IOCTL_MODE_ATOMIC, &off) < 0)
+            fprintf(stderr, "[oneos-ios-drm] atomic off failed (%s); enabling anyway\n", strerror(errno));
+        else
+            fprintf(stderr, "[oneos-ios-drm] atomic off: pipe disabled before enable\n");
+        usleep(100000);
+    }
     if (drm_atomic_commit(d, d->bufs[d->front].fb_id, true) < 0) {
         fprintf(stderr, "[oneos-ios-drm] atomic modeset failed (%s); legacy SETCRTC\n", strerror(errno));
         return -1;
