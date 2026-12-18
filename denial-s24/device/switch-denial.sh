@@ -189,8 +189,21 @@ if [ -z "${DRM_CARD}" ]; then
     DRM_CARD="/dev/dri/${c:-card0}"
 fi
 echo "==> Panel card: ${DRM_CARD}"
+# Kernel log for this session (DECON/DSI errors scroll out of dmesg fast under sgpu's noise).
+dmesg -w > "${STAGE}/logs/kmsg.log" 2>&1 &
+KMSG_PID=$!
 "${DRM_VIEWER}" --host 127.0.0.1 --port "${VNC_PORT}" --drm "${DRM_CARD}" &
 DRM_PID=$!
+# 5 s in: who holds the panel card, and what DRM thinks is on the CRTC and planes.
+( sleep 5; D="${STAGE}/logs/drm-state.log"; : > "$D"
+  echo "== DRM holders" >> "$D"
+  for p in /proc/[0-9]*; do for f in "$p"/fd/*; do case "$(readlink "$f" 2>/dev/null)" in /dev/dri/card*)
+      echo "${p#/proc/} $(tr '\0' ' ' < "$p/cmdline") $(readlink "$f")" >> "$D";; esac; done; done 2>/dev/null
+  mount | grep -q debugfs || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+  for st in /sys/kernel/debug/dri/*/state; do echo "== $st" >> "$D"; cat "$st" >> "$D" 2>&1; done
+  for b in /sys/class/backlight/*; do echo "== ${b##*/} $(cat "$b/brightness")/$(cat "$b/max_brightness") bl_power=$(cat "$b/bl_power" 2>/dev/null)" >> "$D"; done
+  for c in /sys/class/drm/card*-DSI-*; do echo "== ${c##*/} status=$(cat "$c/status") enabled=$(cat "$c/enabled") dpms=$(cat "$c/dpms" 2>/dev/null)" >> "$D"; done
+) &
 # The viewer keeps reconnecting if the VM goes away; end it then, so One UI comes back.
 VM_PID="$(cat "${STAGE}/crosvm.pid")"
 while kill -0 "${DRM_PID}" 2>/dev/null; do
@@ -202,6 +215,7 @@ while kill -0 "${DRM_PID}" 2>/dev/null; do
     sleep 1
 done
 wait "${DRM_PID}" 2>/dev/null || true
+kill "${KMSG_PID}" 2>/dev/null || true
 if [ "${KEEP_VM}" = "0" ] && kill -0 "${VM_PID}" 2>/dev/null; then
     echo "==> Stopping Denial..."
     CROSVM="$(cat "${STAGE}/crosvm.path" 2>/dev/null || echo "${STAGE}/crosvm")"

@@ -72,6 +72,14 @@ typedef struct {
     bool rotate_cw90; /* true on portrait DSI-1 (1080x2340) -> landscape */
     drm_buf_t bufs[2];
     int front;
+    /* Atomic KMS (Exynos DECON: a legacy SETCRTC can leave the CRTC enable=1 active=0 in
+     * self-refresh with the DPP off, i.e. a black panel; KWin's atomic commits light it). */
+    bool atomic;
+    uint32_t plane_id;
+    uint32_t p_fb_id, p_crtc_id, p_src_x, p_src_y, p_src_w, p_src_h, p_crtc_x, p_crtc_y, p_crtc_w, p_crtc_h;
+    uint32_t c_active, c_mode_id, k_crtc_id;
+    uint32_t mode_blob;
+    int present_errs;
 } kms_ctx_t;
 
 static int drm_create_buf(int fd, uint32_t w, uint32_t h, drm_buf_t *b) {
@@ -152,6 +160,128 @@ static void set_samsung_vrr_lfd_fix(int fix) {
     if (!f) return;
     fprintf(f, "client=disp scope=normal fix=%d\n", fix ? 1 : 0);
     fclose(f);
+}
+
+static uint32_t drm_prop_id(int fd, uint32_t obj, uint32_t type, const char *name, uint64_t *val) {
+    struct drm_mode_obj_get_properties op = {.obj_id = obj, .obj_type = type};
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) < 0 || !op.count_props) return 0;
+    uint32_t *ids = calloc(op.count_props, sizeof(uint32_t));
+    uint64_t *vals = calloc(op.count_props, sizeof(uint64_t));
+    op.props_ptr = (uint64_t)(uintptr_t)ids;
+    op.prop_values_ptr = (uint64_t)(uintptr_t)vals;
+    uint32_t found = 0;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) == 0) {
+        for (uint32_t i = 0; i < op.count_props && !found; i++) {
+            struct drm_mode_get_property gp = {.prop_id = ids[i]};
+            if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &gp) == 0 && strcmp(gp.name, name) == 0) {
+                found = ids[i];
+                if (val) *val = vals[i];
+            }
+        }
+    }
+    free(ids); free(vals);
+    return found;
+}
+
+/* One atomic commit. full=true also sets connector->CRTC, MODE_ID and ACTIVE=1 (modeset). */
+static int drm_atomic_commit(kms_ctx_t *d, uint32_t fb_id, bool full) {
+    uint32_t objs[3], counts[3], props[16];
+    uint64_t vals[16];
+    int no = 0, np = 0;
+    if (full) {
+        objs[no] = d->conn_id; counts[no] = 1; no++;
+        props[np] = d->k_crtc_id; vals[np++] = d->crtc_id;
+        objs[no] = d->crtc_id; counts[no] = 2; no++;
+        props[np] = d->c_mode_id; vals[np++] = d->mode_blob;
+        props[np] = d->c_active;  vals[np++] = 1;
+    }
+    int pc = np;
+    props[np] = d->p_fb_id;   vals[np++] = fb_id;
+    if (full) {
+        props[np] = d->p_crtc_id; vals[np++] = d->crtc_id;
+        props[np] = d->p_src_x;   vals[np++] = 0;
+        props[np] = d->p_src_y;   vals[np++] = 0;
+        props[np] = d->p_src_w;   vals[np++] = (uint64_t)d->w << 16;
+        props[np] = d->p_src_h;   vals[np++] = (uint64_t)d->h << 16;
+        props[np] = d->p_crtc_x;  vals[np++] = 0;
+        props[np] = d->p_crtc_y;  vals[np++] = 0;
+        props[np] = d->p_crtc_w;  vals[np++] = d->w;
+        props[np] = d->p_crtc_h;  vals[np++] = d->h;
+    }
+    objs[no] = d->plane_id; counts[no] = (uint32_t)(np - pc); no++;
+    struct drm_mode_atomic a = {0};
+    a.flags = full ? DRM_MODE_ATOMIC_ALLOW_MODESET : 0;
+    a.count_objs = (uint32_t)no;
+    a.objs_ptr = (uint64_t)(uintptr_t)objs;
+    a.count_props_ptr = (uint64_t)(uintptr_t)counts;
+    a.props_ptr = (uint64_t)(uintptr_t)props;
+    a.prop_values_ptr = (uint64_t)(uintptr_t)vals;
+    return xioctl(d->fd, DRM_IOCTL_MODE_ATOMIC, &a);
+}
+
+/* Find the CRTC's primary plane and the property ids; then light the panel atomically. */
+static int drm_atomic_setup(kms_ctx_t *d) {
+    struct drm_set_client_cap cap = {.capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES, .value = 1};
+    xioctl(d->fd, DRM_IOCTL_SET_CLIENT_CAP, &cap);
+    cap.capability = DRM_CLIENT_CAP_ATOMIC;
+    if (xioctl(d->fd, DRM_IOCTL_SET_CLIENT_CAP, &cap) < 0) {
+        fprintf(stderr, "[oneos-ios-drm] atomic not offered (%s); legacy SETCRTC\n", strerror(errno));
+        return -1;
+    }
+    /* CRTC index for possible_crtcs */
+    struct drm_mode_card_res res = {0};
+    if (xioctl(d->fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0) return -1;
+    uint32_t *crtcs = calloc(res.count_crtcs ? res.count_crtcs : 1, sizeof(uint32_t));
+    struct drm_mode_card_res res2 = {.count_crtcs = res.count_crtcs, .crtc_id_ptr = (uint64_t)(uintptr_t)crtcs};
+    int cidx = -1;
+    if (xioctl(d->fd, DRM_IOCTL_MODE_GETRESOURCES, &res2) == 0)
+        for (uint32_t i = 0; i < res2.count_crtcs; i++) if (crtcs[i] == d->crtc_id) cidx = (int)i;
+    free(crtcs);
+    if (cidx < 0) return -1;
+
+    struct drm_mode_get_plane_res pr = {0};
+    if (xioctl(d->fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0 || !pr.count_planes) return -1;
+    uint32_t *planes = calloc(pr.count_planes, sizeof(uint32_t));
+    pr.plane_id_ptr = (uint64_t)(uintptr_t)planes;
+    uint32_t pick = 0;
+    if (xioctl(d->fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) == 0) {
+        for (uint32_t i = 0; i < pr.count_planes && !pick; i++) {
+            struct drm_mode_get_plane gp = {.plane_id = planes[i]};
+            if (xioctl(d->fd, DRM_IOCTL_MODE_GETPLANE, &gp) < 0) continue;
+            if (!(gp.possible_crtcs & (1u << cidx))) continue;
+            uint64_t type = 99;
+            if (drm_prop_id(d->fd, planes[i], DRM_MODE_OBJECT_PLANE, "type", &type) && type == 1 /* PRIMARY */)
+                pick = planes[i];
+        }
+    }
+    free(planes);
+    if (!pick) { fprintf(stderr, "[oneos-ios-drm] no primary plane for crtc %u; legacy SETCRTC\n", d->crtc_id); return -1; }
+    d->plane_id = pick;
+#define P(f, obj, t, n) d->f = drm_prop_id(d->fd, obj, t, n, NULL); if (!d->f) { fprintf(stderr, "[oneos-ios-drm] missing prop %s\n", n); return -1; }
+    P(p_fb_id,   pick, DRM_MODE_OBJECT_PLANE, "FB_ID");
+    P(p_crtc_id, pick, DRM_MODE_OBJECT_PLANE, "CRTC_ID");
+    P(p_src_x,   pick, DRM_MODE_OBJECT_PLANE, "SRC_X");
+    P(p_src_y,   pick, DRM_MODE_OBJECT_PLANE, "SRC_Y");
+    P(p_src_w,   pick, DRM_MODE_OBJECT_PLANE, "SRC_W");
+    P(p_src_h,   pick, DRM_MODE_OBJECT_PLANE, "SRC_H");
+    P(p_crtc_x,  pick, DRM_MODE_OBJECT_PLANE, "CRTC_X");
+    P(p_crtc_y,  pick, DRM_MODE_OBJECT_PLANE, "CRTC_Y");
+    P(p_crtc_w,  pick, DRM_MODE_OBJECT_PLANE, "CRTC_W");
+    P(p_crtc_h,  pick, DRM_MODE_OBJECT_PLANE, "CRTC_H");
+    P(c_active,  d->crtc_id, DRM_MODE_OBJECT_CRTC, "ACTIVE");
+    P(c_mode_id, d->crtc_id, DRM_MODE_OBJECT_CRTC, "MODE_ID");
+    P(k_crtc_id, d->conn_id, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID");
+#undef P
+    struct drm_mode_create_blob blob = {.data = (uint64_t)(uintptr_t)&d->mode, .length = sizeof(d->mode)};
+    if (xioctl(d->fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) < 0) { perror("CREATEPROPBLOB"); return -1; }
+    d->mode_blob = blob.blob_id;
+    if (drm_atomic_commit(d, d->bufs[d->front].fb_id, true) < 0) {
+        fprintf(stderr, "[oneos-ios-drm] atomic modeset failed (%s); legacy SETCRTC\n", strerror(errno));
+        return -1;
+    }
+    d->atomic = true;
+    fprintf(stderr, "[oneos-ios-drm] atomic KMS: plane %u on crtc %u, ACTIVE=1\n", pick, d->crtc_id);
+    return 0;
 }
 
 static int drm_init(kms_ctx_t *d, const char *dev_path, int force_rotate) {
@@ -309,12 +439,23 @@ static int drm_init(kms_ctx_t *d, const char *dev_path, int force_rotate) {
         fprintf(stderr, "[oneos-ios-drm] Samsung panel VRR=%d Hz (hs=%d), LFD fix=1\n", cur_vrr, hs);
     }
 
-    fprintf(stderr, "[oneos-ios-drm] Active DRM output: conn=%u crtc=%u mode=%ux%u@%uHz rotate_cw90=%d\n",
-            d->conn_id, d->crtc_id, d->w, d->h, d->mode.vrefresh, d->rotate_cw90);
+    fprintf(stderr, "[oneos-ios-drm] Active DRM output: conn=%u crtc=%u mode=%ux%u@%uHz rotate_cw90=%d pitch=%u\n",
+            d->conn_id, d->crtc_id, d->w, d->h, d->mode.vrefresh, d->rotate_cw90, d->bufs[0].pitch);
+    if (!getenv("ONEOS_DRM_LEGACY")) drm_atomic_setup(d);
     return 0;
 }
 
 static void drm_present(kms_ctx_t *d, int buf_idx) {
+    if (d->atomic) {
+        if (drm_atomic_commit(d, d->bufs[buf_idx].fb_id, false) < 0) {
+            /* Self-refresh or a DPMS off from One UI's leftovers: light it again with a full commit. */
+            int e = errno;
+            if (drm_atomic_commit(d, d->bufs[buf_idx].fb_id, true) < 0 && d->present_errs++ < 5)
+                fprintf(stderr, "[oneos-ios-drm] atomic flip failed: %s / %s\n", strerror(e), strerror(errno));
+        }
+        d->front = buf_idx;
+        return;
+    }
     struct drm_mode_crtc crtc = {0};
     crtc.set_connectors_ptr = (uint64_t)(uintptr_t)&d->conn_id;
     crtc.count_connectors = 1;
@@ -322,7 +463,8 @@ static void drm_present(kms_ctx_t *d, int buf_idx) {
     crtc.fb_id = d->bufs[buf_idx].fb_id;
     crtc.mode_valid = 1;
     crtc.mode = d->mode;
-    xioctl(d->fd, DRM_IOCTL_MODE_SETCRTC, &crtc);
+    if (xioctl(d->fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0 && d->present_errs++ < 5)
+        fprintf(stderr, "[oneos-ios-drm] SETCRTC flip failed: %s\n", strerror(errno));
 
     struct drm_clip_rect clip = {0, 0, (unsigned short)d->w, (unsigned short)d->h};
     struct drm_mode_fb_dirty_cmd dirty = {0};
@@ -897,6 +1039,8 @@ static int run_kms_sentinel(const char *drm_dev, const char *lock_path, const ch
     /* Samsung HWC tears down DSI-1 CRTC (CRTC_ID -> 0) when stopped. Light up CRTC via SETCRTC
      * and drop DRM master (keeping fd/FB alive) so crosvm DisplayKms inherits an active 120Hz CRTC. */
     kms_ctx_t hold_drm = {.fd = -1};
+    /* The sentinel hands the CRTC to crosvm's own KMS: keep the upstream legacy path here. */
+    setenv("ONEOS_DRM_LEGACY", "1", 1);
     if (drm_init(&hold_drm, drm_dev, 0) == 0) {
         if (xioctl(hold_drm.fd, DRM_IOCTL_DROP_MASTER, NULL) < 0) {
             perror("DRM_IOCTL_DROP_MASTER (sentinel)");
