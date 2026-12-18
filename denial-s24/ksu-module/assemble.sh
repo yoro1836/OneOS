@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${HERE}/../.." && pwd)"
 rm -rf "${OUT}"; mkdir -p "${OUT}/payload"
 cp -r "${HERE}/denial-s24/." "${OUT}/"
-cp "${REPO_ROOT}/denial-s24/device/run-denial.sh" "${OUT}/payload/"
+cp "${REPO_ROOT}/denial-s24/device/run-denial.sh" "${REPO_ROOT}/denial-s24/device/switch-denial.sh" "${OUT}/payload/"
 cp "${REPO_ROOT}/denial-s24/CREDITS.md" "${OUT}/CREDITS.md"
 cp "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/NOTICE" "${OUT}/" 2>/dev/null || true
 for f in "${OUT}"/*.sh "${OUT}"/payload/*.sh; do sh -n "$f"; done

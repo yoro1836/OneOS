@@ -7,8 +7,8 @@ set -e
 STAGE="${STAGE:-/data/local/tmp/denial-s24}"
 CROSVM="${CROSVM:-/data/local/tmp/oneos-ios/crosvm}"
 MEM_MIB="${MEM_MIB:-0}"
-MAX_MEM_MIB="${MAX_MEM_MIB:-4096}"
-HOST_RESERVE_MIB="${HOST_RESERVE_MIB:-2048}"
+MAX_MEM_MIB="${MAX_MEM_MIB:-0}"
+HOST_RESERVE_MIB="${HOST_RESERVE_MIB:-1024}"
 HOST_CPUS="${HOST_CPUS:-4 5 6 7 8}"
 GUEST_W="${GUEST_W:-1080}"
 GUEST_H="${GUEST_H:-2340}"
@@ -28,11 +28,30 @@ if [ -S "${STAGE}/crosvm.sock" ]; then
     sleep 2
 fi
 
-# Guest RAM: pKVM pins every guest page, so leave room for Android.
-AVAIL=$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo)
+# Guest RAM: pKVM pins every guest page, so it is fixed at boot. MEM_MIB=0 takes as much as the
+# host can give: make room first as the iOS runner does (kill background apps, drop caches, push
+# cold pages to zram, compact), then everything available minus HOST_RESERVE_MIB.
+# MAX_MEM_MIB=0 means no cap.
+mem_avail() { awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo; }
+if [ "${MEM_MIB}" = "0" ]; then
+    BEFORE=$(mem_avail)
+    am kill-all >/dev/null 2>&1 || true
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    TOTAL=$(awk '/^MemTotal:/{print int($2/1024); exit}' /proc/meminfo)
+    WANT=$(( TOTAL - HOST_RESERVE_MIB - $(mem_avail) ))
+    [ "${MAX_MEM_MIB}" -gt 0 ] && WANT=$(( HOST_RESERVE_MIB + MAX_MEM_MIB - $(mem_avail) ))
+    if [ "${WANT}" -gt 0 ] && [ -w /sys/fs/cgroup/memory.reclaim ]; then
+        echo "${WANT}M" > /sys/fs/cgroup/memory.reclaim 2>/dev/null || true
+    fi
+    echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true
+    sleep 2
+    echo "==> Made room: ${BEFORE} -> $(mem_avail) MiB available"
+fi
+AVAIL=$(mem_avail)
 if [ "${MEM_MIB}" = "0" ]; then
     MEM_MIB=$(( ((AVAIL - HOST_RESERVE_MIB) / 64) * 64 ))
-    [ "${MEM_MIB}" -gt "${MAX_MEM_MIB}" ] && MEM_MIB="${MAX_MEM_MIB}"
+    [ "${MAX_MEM_MIB}" -gt 0 ] && [ "${MEM_MIB}" -gt "${MAX_MEM_MIB}" ] && MEM_MIB="${MAX_MEM_MIB}"
 fi
 if [ "${MEM_MIB}" -lt 1536 ]; then
     echo "ERROR: only ${AVAIL} MiB available; Denial needs at least 1536 MiB of guest RAM." >&2
