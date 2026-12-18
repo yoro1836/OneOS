@@ -15,6 +15,14 @@ if [ ! -f "$src/Makefile" ]; then
     curl -fsSL --retry 3 "$LINUX_URL" | tar -xz -C "$src" --strip-components=1
 fi
 cd "$src"
+# Guest patches (kernel/patches/*.patch), once: a re-run reuses the patched tree.
+for p in "$here"/patches/*.patch; do
+    [ -e "$p" ] || continue
+    stamp=".denial-$(basename "$p").applied"
+    [ -f "$stamp" ] && continue
+    patch -p1 --forward < "$p"
+    touch "$stamp"
+done
 make ARCH=arm64 defconfig
 scripts/kconfig/merge_config.sh -m .config "$here/virt.config"
 make ARCH=arm64 olddefconfig

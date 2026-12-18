@@ -12,7 +12,7 @@ IOS_STAGE=/data/local/tmp/oneos-ios
 VNC_PORT=5900
 . "${MODDIR}/settings.conf"
 CROSVM="${CROSVM_PATH:-${IOS_STAGE}/crosvm}"
-export STAGE CROSVM MEM_MIB MAX_MEM_MIB HOST_RESERVE_MIB HOST_CPUS VNC_PORT
+export STAGE CROSVM MEM_MIB MAX_MEM_MIB HOST_RESERVE_MIB HOST_CPUS VNC_PORT GPU
 mkdir -p "${STAGE}/logs"
 
 echo "=========================================="
@@ -82,6 +82,11 @@ if [ -n "${MISSING}" ]; then
     exit 4
 fi
 
+# Safety: the iOS VM pins its RAM and owns the panel; don't start next to it.
+if [ -f "${IOS_STAGE}/crosvm.pid" ] && kill -0 "$(cat "${IOS_STAGE}/crosvm.pid")" 2>/dev/null; then
+    echo "iOS VM이 켜져 있어서 Denial을 띄우지 않음. iOS를 먼저 끄세요."
+    exit 0
+fi
 # 2. Boot in the background; One UI stays as it is.
 echo "Denial 부팅 중 (원 UI는 그대로)..."
 sh "${STAGE}/run-denial.sh" > "${STAGE}/logs/run.log" 2>&1 || { cat "${STAGE}/logs/run.log"; exit 6; }

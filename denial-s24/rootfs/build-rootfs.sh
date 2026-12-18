@@ -64,6 +64,18 @@ pacman -Syu --noconfirm --needed \$(cat /root/packages)
 rm /root/packages
 "
 
+# The guest's Vulkan driver (radv-xclipse over the virtio native context), built in the guest root
+# so it links Arch's own libraries. zink in Arch's Mesa turns it into EGL/GL for Denial.
+rm -rf "$root/tmp/radv-src" "$root/tmp/radv-patches"
+git clone -q --filter=blob:none "$RADV_XCLIPSE_URL" "$root/tmp/radv-src"
+git -C "$root/tmp/radv-src" checkout -q "$RADV_XCLIPSE_COMMIT"
+install -d "$root/tmp/radv-patches"
+cp "$top"/ios-s24/guest/radv-darwin/patches/0001-*.patch "$top"/ios-s24/guest/radv-darwin/patches/0007-*.patch \
+   "$here"/../gpu/patches/denial-*.patch "$root/tmp/radv-patches/"
+cp "$here/../gpu/build-radv.sh" "$root/tmp/build-radv.sh"
+chroot "$root" /bin/bash /tmp/build-radv.sh /tmp/radv-src /tmp/radv-patches
+rm -rf "$root/tmp/radv-src" "$root/tmp/radv-patches" "$root/tmp/build-radv.sh"
+
 # The guest kernel's modules.
 zstd -dc "$modules" | tar -C "$root/usr" -xf -
 

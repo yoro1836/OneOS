@@ -45,10 +45,20 @@ fi
 VM_UP=0
 [ -f "${STAGE}/crosvm.pid" ] && kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null && VM_UP=1
 
+# Safety: never take the panel while the Denial VM runs, and only boot on an explicit Vol+.
+DENIAL_PID=/data/local/tmp/denial-s24/crosvm.pid
+if [ "${VM_UP}" = "0" ] && [ -f "${DENIAL_PID}" ] && kill -0 "$(cat "${DENIAL_PID}")" 2>/dev/null; then
+    echo "Denial VM이 켜져 있어서 iOS를 띄우지 않음. Denial을 먼저 끄세요 (denial-s24 Action → Vol-)."
+    exit 0
+fi
 if [ "${VM_UP}" = "0" ] && command -v getevent >/dev/null 2>&1; then
-    echo "5초 안에 Vol- 를 누르면 PAC 확인을 다시 함. 그냥 두면 iOS 부팅."
-    KEY="$(timeout 5 getevent -l 2>/dev/null | grep -m1 -E 'KEY_VOLUMEDOWN.*DOWN' || true)"
-    [ -n "${KEY}" ] && { probe; exit 0; }
+    echo "5초 안에 Vol+ 를 누르면 원 UI를 내리고 iOS 부팅. Vol- 는 PAC 확인 다시. 그냥 두면 아무것도 안 함."
+    KEY="$(timeout 5 getevent -l 2>/dev/null | grep -m1 -E 'KEY_VOLUME(UP|DOWN).*DOWN' || true)"
+    case "${KEY}" in
+        *KEY_VOLUMEUP*) ;;
+        *KEY_VOLUMEDOWN*) probe; exit 0 ;;
+        *) echo "취소함."; exit 0 ;;
+    esac
 fi
 
 # 3. Everything there?

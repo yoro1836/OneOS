@@ -73,6 +73,10 @@ restore_oneui() {
         setprop crashrecovery.rescue_boot_count 0 2>/dev/null || true
         # The feeder stops before system_server opens the softdog again ("V" was its last write).
         [ -n "${WDOG_PID}" ] && kill "${WDOG_PID}" 2>/dev/null || true
+        # Android boots into safe mode if Vol- is still down when system_server starts, and the
+        # way back is Vol+ and Vol- held together: give the keys time to come up first.
+        sleep 3
+        setprop persist.sys.safemode 0 2>/dev/null || true
         echo "==> Starting One UI's framework (zygote); One UI takes 20-30 s to come back..."
         setprop ctl.start zygote 2>/dev/null || true
         [ -n "$(getprop init.svc.zygote_secondary)" ] && setprop ctl.start zygote_secondary 2>/dev/null || true

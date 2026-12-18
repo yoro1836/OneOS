@@ -1,0 +1,125 @@
+From: denial-s24
+Subject: [PATCH] drm/virtio: CREATE_GUEST_HANDLE blobs (crosvm VIRTIO_GPU_F_CREATE_GUEST_HANDLE)
+
+Lets a VIRTGPU_BLOB_MEM_HOST3D_GUEST blob carry VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE when
+the host offers feature 6, and reports it as VIRTGPU_PARAM_CREATE_GUEST_HANDLE (10), the value
+mesa-droidvm and radv-xclipse virtio probe. The blob is backed by ordinary guest pages, as any
+HOST3D_GUEST blob; the host turns them into the buffer its amdgpu context imports.
+---
+diff -ruN a/drivers/gpu/drm/virtio/virtgpu_drv.c b/drivers/gpu/drm/virtio/virtgpu_drv.c
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.c	2026-12-18 02:27:09.483676709 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.c	2026-12-18 02:27:30.461458909 +0000
+@@ -162,6 +162,7 @@
+ 	VIRTIO_GPU_F_RESOURCE_UUID,
+ 	VIRTIO_GPU_F_RESOURCE_BLOB,
+ 	VIRTIO_GPU_F_CONTEXT_INIT,
++	VIRTIO_GPU_F_CREATE_GUEST_HANDLE,
+ };
+ static struct virtio_driver virtio_gpu_driver = {
+ 	.feature_table = features,
+diff -ruN a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h	2026-12-18 02:27:09.483736275 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h	2026-12-18 02:27:30.461522627 +0000
+@@ -255,6 +255,7 @@
+ 	bool has_indirect;
+ 	bool has_resource_assign_uuid;
+ 	bool has_resource_blob;
++	bool has_create_guest_handle;
+ 	bool has_host_visible;
+ 	bool has_context_init;
+ 	struct virtio_shm_region host_visible_region;
+diff -ruN a/drivers/gpu/drm/virtio/virtgpu_ioctl.c b/drivers/gpu/drm/virtio/virtgpu_ioctl.c
+--- a/drivers/gpu/drm/virtio/virtgpu_ioctl.c	2026-12-18 02:27:09.483516079 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_ioctl.c	2026-12-18 02:27:30.461948341 +0000
+@@ -117,6 +117,9 @@
+ 	case VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME:
+ 		value = vgdev->has_context_init ? 1 : 0;
+ 		break;
++	case VIRTGPU_PARAM_CREATE_GUEST_HANDLE:
++		value = vgdev->has_create_guest_handle ? 1 : 0;
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -445,7 +448,14 @@
+ 	if (!vgdev->has_resource_blob)
+ 		return -EINVAL;
+ 
+-	if (rc_blob->blob_flags & ~VIRTGPU_BLOB_FLAG_USE_MASK)
++	if (rc_blob->blob_flags & ~(VIRTGPU_BLOB_FLAG_USE_MASK |
++				    VIRTGPU_BLOB_FLAG_CREATE_GUEST_HANDLE))
++		return -EINVAL;
++
++	/* The host makes its handle from the guest pages, so only a guest-backed 3D blob has any. */
++	if ((rc_blob->blob_flags & VIRTGPU_BLOB_FLAG_CREATE_GUEST_HANDLE) &&
++	    (!vgdev->has_create_guest_handle ||
++	     rc_blob->blob_mem != VIRTGPU_BLOB_MEM_HOST3D_GUEST))
+ 		return -EINVAL;
+ 
+ 	if (rc_blob->blob_flags & VIRTGPU_BLOB_FLAG_USE_CROSS_DEVICE) {
+diff -ruN a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c	2026-12-18 02:27:09.483620932 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c	2026-12-18 02:27:30.461719461 +0000
+@@ -197,14 +197,18 @@
+ 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CONTEXT_INIT))
+ 		vgdev->has_context_init = true;
+ 
++	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CREATE_GUEST_HANDLE))
++		vgdev->has_create_guest_handle = true;
++
+ 	DRM_INFO("features: %cvirgl %cedid %cresource_blob %chost_visible",
+ 		 vgdev->has_virgl_3d    ? '+' : '-',
+ 		 vgdev->has_edid        ? '+' : '-',
+ 		 vgdev->has_resource_blob ? '+' : '-',
+ 		 vgdev->has_host_visible ? '+' : '-');
+ 
+-	DRM_INFO("features: %ccontext_init\n",
+-		 vgdev->has_context_init ? '+' : '-');
++	DRM_INFO("features: %ccontext_init %ccreate_guest_handle\n",
++		 vgdev->has_context_init ? '+' : '-',
++		 vgdev->has_create_guest_handle ? '+' : '-');
+ 
+ 	ret = virtio_find_vqs(vgdev->vdev, 2, vqs, vqs_info, NULL);
+ 	if (ret) {
+diff -ruN a/include/uapi/drm/virtgpu_drm.h b/include/uapi/drm/virtgpu_drm.h
+--- a/include/uapi/drm/virtgpu_drm.h	2026-12-18 02:27:09.485168138 +0000
++++ b/include/uapi/drm/virtgpu_drm.h	2026-12-18 02:27:30.461397195 +0000
+@@ -98,6 +98,7 @@
+ #define VIRTGPU_PARAM_CONTEXT_INIT 6 /* DRM_VIRTGPU_CONTEXT_INIT */
+ #define VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs 7 /* Bitmask of supported capability set ids */
+ #define VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME 8 /* Ability to set debug name from userspace */
++#define VIRTGPU_PARAM_CREATE_GUEST_HANDLE 10 /* VIRTGPU_BLOB_FLAG_CREATE_GUEST_HANDLE */
+ 
+ struct drm_virtgpu_getparam {
+ 	__u64 param;
+@@ -185,6 +186,7 @@
+ #define VIRTGPU_BLOB_FLAG_USE_MAPPABLE     0x0001
+ #define VIRTGPU_BLOB_FLAG_USE_SHAREABLE    0x0002
+ #define VIRTGPU_BLOB_FLAG_USE_CROSS_DEVICE 0x0004
++#define VIRTGPU_BLOB_FLAG_CREATE_GUEST_HANDLE 0x0008
+ 	/* zero is invalid blob_mem */
+ 	__u32 blob_mem;
+ 	__u32 blob_flags;
+diff -ruN a/include/uapi/linux/virtio_gpu.h b/include/uapi/linux/virtio_gpu.h
+--- a/include/uapi/linux/virtio_gpu.h	2026-12-18 02:27:09.486608405 +0000
++++ b/include/uapi/linux/virtio_gpu.h	2026-12-18 02:27:30.461175451 +0000
+@@ -64,6 +64,11 @@
+  * context_init and multiple timelines
+  */
+ #define VIRTIO_GPU_F_CONTEXT_INIT        4
++/*
++ * VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE (crosvm): the host makes a dma-buf from the
++ * guest pages of a VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST blob for its 3D context.
++ */
++#define VIRTIO_GPU_F_CREATE_GUEST_HANDLE 6
+ 
+ enum virtio_gpu_ctrl_type {
+ 	VIRTIO_GPU_UNDEFINED = 0,
+@@ -405,6 +410,7 @@
+ #define VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE     0x0001
+ #define VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE    0x0002
+ #define VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE 0x0004
++#define VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE 0x0008
+ 	/* zero is invalid blob mem */
+ 	__le32 blob_mem;
+ 	__le32 blob_flags;

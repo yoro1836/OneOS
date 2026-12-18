@@ -1,7 +1,8 @@
 # Denial's mobile session on the VM's screen.
 # From Phonewave image/rootfs/usr/lib/systemd/system/denial.service (MIT, denialwm/phonewave),
-# with the guest's user named here instead of in a setup drop-in, and Mesa's software
-# renderer: the VM's virtio-gpu has no 3D context yet.
+# with the guest's user named here instead of in a setup drop-in, and zink on radv-xclipse
+# (amdgpu virtio native context) for EGL: Denial needs EGL_ANDROID_native_fence_sync, which
+# Mesa's software renderer does not have.
 [Unit]
 Description=Denial phone session (S24 VM)
 After=systemd-logind.service systemd-user-sessions.service dbus.service systemd-udev-trigger.service
@@ -34,8 +35,9 @@ Environment=DENIAL_SHELL_PROFILE=mobile
 Environment=DENIAL_CPU_PLACEMENT=1
 Environment=DENIAL_UI_CPU_MIN=1024
 Environment=DENIAL_RENDER_AHEAD=1
-# No GPU in the guest yet: Mesa's KMS software rasterizer, as Denial does on vmwgfx.
-Environment=LIBGL_ALWAYS_SOFTWARE=1
+# The phone's Xclipse through the virtio native context: zink on radv-xclipse.
+Environment=MESA_LOADER_DRIVER_OVERRIDE=zink
+Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_xclipse_icd.aarch64.json
 EnvironmentFile=-/etc/denial/vm.env
 ExecStart=/usr/bin/denial-session
 AmbientCapabilities=CAP_SYS_NICE

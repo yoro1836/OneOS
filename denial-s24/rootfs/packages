@@ -13,8 +13,9 @@ pipewire-audio
 pipewire-pulse
 wireplumber
 alsa-utils
-# Arch's Mesa: llvmpipe for the software path, and later the amdgpu virtio driver.
+# Arch's Mesa for zink (EGL/GL over Vulkan); the Vulkan driver is radv-xclipse (gpu/build-radv.sh).
 mesa
+vulkan-icd-loader
 denial
 denial-flutter-engine
 noto-fonts
