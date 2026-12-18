@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Denial Mobile as a crosvm guest on the Galaxy S24 (pKVM). Builds the guest kernel, the guest
+# disk (Arch Linux ARM + Denial) and a small KernelSU module. crosvm itself is the one the
+# oneos-ios-s24 workflow builds; this workflow does not rebuild it.
+name: denial-s24
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/denial-s24.yml", "denial-s24/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scripts
+        run: |
+          for f in denial-s24/kernel/*.sh denial-s24/rootfs/*.sh denial-s24/ksu-module/*.sh; do bash -n "$f"; done
+          for f in denial-s24/device/*.sh denial-s24/ksu-module/denial-s24/*.sh; do sh -n "$f"; done
+
+  kernel:
+    needs: scripts
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev zstd
+      - name: Build guest kernel
+        run: bash denial-s24/kernel/build-kernel.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denial-s24-kernel
+          path: |
+            out/denial-s24/kernel/Image
+            out/denial-s24/kernel/config
+            out/denial-s24/kernel/modules.tar.zst
+          if-no-files-found: error
+
+  rootfs:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: denial-s24-kernel
+          path: out/denial-s24/kernel
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools gnupg zstd pigz e2fsprogs
+      - name: Build guest disk (Arch Linux ARM + Denial)
+        run: sudo bash denial-s24/rootfs/build-rootfs.sh "$PWD/out/denial-s24/kernel/modules.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denial-s24-disk
+          path: |
+            out/denial-s24/rootfs/denial-rootfs.img.gz
+            out/denial-s24/kernel/Image
+          compression-level: 0
+          if-no-files-found: error
+
+  ksu-module:
+    needs: scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble module
+        run: bash denial-s24/ksu-module/assemble.sh out/denial-s24/ksu-module
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denial-s24-ksu-module
+          path: out/denial-s24/ksu-module
+          if-no-files-found: error
