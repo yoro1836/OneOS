@@ -1,0 +1,152 @@
+diff -ru a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h	2026-12-18 04:24:47.151893263 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h	2026-12-18 04:25:12.129493865 +0000
+@@ -133,8 +133,16 @@
+ 	uint32_t map_state;
+ 	uint32_t map_info;
+ 	struct drm_mm_node vram_node;
++	/* Set when the host answered MAP_BLOB with VIRTIO_GPU_MAP_INFO_POOL: the blob lives at
++	 * this byte offset in the host_visible region (the drm2kgsl_host pool). */
++	bool in_pool;
++	u64 pool_offset;
+ };
+ 
++/* Droid-VM crosvm: MAP_BLOB's map_info bit for a blob in the drm2kgsl_host pool, whose byte
++ * offset then rides the reply's padding field. */
++#define VIRTIO_GPU_MAP_INFO_POOL (1u << 31)
++
+ #define to_virtio_gpu_shmem(virtio_gpu_object) \
+ 	container_of((virtio_gpu_object), struct virtio_gpu_object_shmem, base)
+ 
+@@ -286,6 +294,8 @@
+ 	bool has_context_init;
+ 	struct virtio_shm_region host_visible_region;
+ 	struct drm_mm host_visible_mm;
++	/* host_visible_region is the boot-shared drm2kgsl_host pool, not a virtio shm region */
++	bool host_visible_is_pool;
+ 
+ 	struct work_struct config_changed_work;
+ 
+diff -ru a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c	2026-12-18 04:24:47.152291264 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c	2026-12-18 04:25:04.670909614 +0000
+@@ -30,8 +30,39 @@
+ #include <drm/drm_file.h>
+ #include <drm/drm_managed.h>
+ 
++#include <linux/of.h>
++#include <linux/of_address.h>
+ #include "virtgpu_drv.h"
+ 
++/*
++ * Droid-VM crosvm on virtio-mmio has no shared-memory aperture. It hands host blobs to the
++ * guest from a pool it shares at boot and announces as /reserved-memory/drm2kgsl_host@...
++ * (no-map); MAP_BLOB then answers VIRTIO_GPU_MAP_INFO_POOL with the blob's pool offset.
++ */
++static bool virtio_gpu_find_pool(struct virtio_shm_region *region)
++{
++	struct device_node *resv, *np;
++	struct resource res;
++	bool found = false;
++
++	resv = of_find_node_by_path("/reserved-memory");
++	if (!resv)
++		return false;
++	for_each_child_of_node(resv, np) {
++		if (!of_node_name_prefix(np, "drm2kgsl_host"))
++			continue;
++		if (!of_address_to_resource(np, 0, &res)) {
++			region->addr = res.start;
++			region->len = resource_size(&res);
++			found = region->len != 0;
++		}
++		of_node_put(np);
++		break;
++	}
++	of_node_put(resv);
++	return found;
++}
++
+ static void virtio_gpu_config_changed_work_func(struct work_struct *work)
+ {
+ 	struct virtio_gpu_device *vgdev =
+@@ -195,6 +226,16 @@
+ 		drm_mm_init(&vgdev->host_visible_mm,
+ 			    (unsigned long)vgdev->host_visible_region.addr,
+ 			    (unsigned long)vgdev->host_visible_region.len);
++	} else if (vgdev->has_resource_blob &&
++		   virtio_gpu_find_pool(&vgdev->host_visible_region)) {
++		DRM_INFO("Host memory pool (drm2kgsl_host): 0x%lx +0x%lx\n",
++			 (unsigned long)vgdev->host_visible_region.addr,
++			 (unsigned long)vgdev->host_visible_region.len);
++		vgdev->has_host_visible = true;
++		vgdev->host_visible_is_pool = true;
++		drm_mm_init(&vgdev->host_visible_mm,
++			    (unsigned long)vgdev->host_visible_region.addr,
++			    (unsigned long)vgdev->host_visible_region.len);
+ 	}
+ 
+ 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_CONTEXT_INIT))
+diff -ru a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
+--- a/drivers/gpu/drm/virtio/virtgpu_vq.c	2026-12-18 04:24:46.829575130 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_vq.c	2026-12-18 04:25:12.134319247 +0000
+@@ -1453,8 +1453,21 @@
+ 	spin_lock(&vgdev->host_visible_lock);
+ 
+ 	if (resp_type == VIRTIO_GPU_RESP_OK_MAP_INFO) {
+-		vram->map_info = resp->map_info;
++		uint32_t info = resp->map_info;
++
++		vram->map_info = info & ~VIRTIO_GPU_MAP_INFO_POOL;
+ 		vram->map_state = STATE_OK;
++		if (info & VIRTIO_GPU_MAP_INFO_POOL) {
++			u64 off = resp->padding;
++
++			if (!vgdev->host_visible_is_pool ||
++			    off + vram->vram_node.size > vgdev->host_visible_region.len) {
++				vram->map_state = STATE_ERR;
++			} else {
++				vram->in_pool = true;
++				vram->pool_offset = off;
++			}
++		}
+ 	} else {
+ 		vram->map_state = STATE_ERR;
+ 	}
+diff -ru a/drivers/gpu/drm/virtio/virtgpu_vram.c b/drivers/gpu/drm/virtio/virtgpu_vram.c
+--- a/drivers/gpu/drm/virtio/virtgpu_vram.c	2026-12-18 04:24:46.894583055 +0000
++++ b/drivers/gpu/drm/virtio/virtgpu_vram.c	2026-12-18 04:25:04.671457659 +0000
+@@ -24,6 +24,15 @@
+ 	}
+ }
+ 
++/* Where the blob's bytes are in guest-physical memory. */
++static u64 virtio_gpu_vram_addr(struct virtio_gpu_device *vgdev,
++				struct virtio_gpu_object_vram *vram)
++{
++	if (vram->in_pool)
++		return vgdev->host_visible_region.addr + vram->pool_offset;
++	return vram->vram_node.start;
++}
++
+ static const struct vm_operations_struct virtio_gpu_vram_vm_ops = {
+ 	.open = drm_gem_vm_open,
+ 	.close = drm_gem_vm_close,
+@@ -64,7 +73,7 @@
+ 		return -EINVAL;
+ 
+ 	ret = io_remap_pfn_range(vma, vma->vm_start,
+-				 (vram->vram_node.start >> PAGE_SHIFT) + vma->vm_pgoff,
++				 (virtio_gpu_vram_addr(vgdev, vram) >> PAGE_SHIFT) + vma->vm_pgoff,
+ 				 vm_size, vma->vm_page_prot);
+ 	return ret;
+ }
+@@ -97,7 +106,7 @@
+ 	if (ret)
+ 		goto out;
+ 
+-	addr = dma_map_resource(dev, vram->vram_node.start,
++	addr = dma_map_resource(dev, virtio_gpu_vram_addr(vgdev, vram),
+ 				vram->vram_node.size, dir,
+ 				DMA_ATTR_SKIP_CPU_SYNC);
+ 	ret = dma_mapping_error(dev, addr);

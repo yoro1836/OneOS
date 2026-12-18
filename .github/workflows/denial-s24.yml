@@ -4,8 +4,22 @@
 # oneos-ios-s24 workflow builds; this workflow does not rebuild it.
 name: denial-s24
 
+# A push only checks the scripts. Builds run by hand (Run workflow), picking what to build.
 on:
   workflow_dispatch:
+    inputs:
+      kernel:
+        description: "Guest kernel (Image)"
+        type: boolean
+        default: true
+      rootfs:
+        description: "Guest disk (rootfs). Builds the kernel too, for its modules"
+        type: boolean
+        default: false
+      ksu_module:
+        description: "KernelSU module"
+        type: boolean
+        default: false
   push:
     paths: [".github/workflows/denial-s24.yml", "denial-s24/**"]
 
@@ -24,6 +38,7 @@ jobs:
 
   kernel:
     needs: scripts
+    if: github.event_name == 'workflow_dispatch' && (inputs.kernel || inputs.rootfs)
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +57,7 @@ jobs:
 
   rootfs:
     needs: kernel
+    if: github.event_name == 'workflow_dispatch' && inputs.rootfs
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +82,7 @@ jobs:
 
   ksu-module:
     needs: scripts
+    if: github.event_name == 'workflow_dispatch' && inputs.ksu_module
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
