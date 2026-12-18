@@ -55,7 +55,6 @@ VCPUS=$i
 
 rm -f "${STAGE}/crosvm.sock" "${STAGE}/logs/console.log" "${STAGE}/logs/sbsa.log" "${STAGE}/logs/crosvm.log"
 echo "==> Denial on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS}"
-set -f   # the --gpu displays=[[...]] list must not be read as a glob
 # The phone's GPU through the amdgpu virtio native context, as run-s24.sh does for iOS: the
 # guest runs radv-xclipse and zink on it. GPU=0 falls back to the 2D device (no compositor).
 GPU="${GPU:-1}"
@@ -72,6 +71,7 @@ if [ "${GPU}" = "1" ]; then
         echo "WARNING: no /dev/dri/renderD* on this phone; booting with the 2D GPU (GPU=0)"
     fi
 fi
+set -f   # the --gpu displays=[[...]] list must not be read as a glob
 # Direct kernel boot (no firmware): the guest kernel has every virtio-mmio driver built in.
 # This crosvm takes the kernel as the last positional argument (no --kernel flag).
 CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
