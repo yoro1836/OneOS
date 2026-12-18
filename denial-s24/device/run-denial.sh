@@ -72,6 +72,35 @@ done
 CLUSTERS="${CLUSTERS} --cpu-cluster ${CUR}"
 VCPUS=$i
 
+# UI scale: Denial reads /etc/denial/outputs.conf in the guest disk; without it every output runs
+# at scale 1, which is tiny on a ~416 ppi panel. The guest's output is virtio-gpu's connector,
+# Virtual-1. Written only where the disk has none or has ours, with the disk mounted for a moment
+# before crosvm opens it. DENIAL_SCALE= (empty) leaves the disk alone.
+DENIAL_SCALE="${DENIAL_SCALE-2}"
+if [ -n "${DENIAL_SCALE}" ]; then
+    MNT="${STAGE}/rootfs-mnt"
+    mkdir -p "${MNT}"
+    if mount -t ext4 -o loop,rw "${STAGE}/denial-rootfs.img" "${MNT}" 2>/dev/null; then
+        OC="${MNT}/etc/denial/outputs.conf"
+        if [ ! -e "${OC}" ] || grep -q '^# written by run-denial.sh' "${OC}"; then
+            mkdir -p "${MNT}/etc/denial"
+            printf '# written by run-denial.sh: the S24 panel through virtio-gpu, about 416 ppi\nVirtual-1=0,0\nscale=Virtual-1,%s\n' "${DENIAL_SCALE}" > "${OC}"
+            chmod 0644 "${OC}"
+            echo "==> Guest UI scale ${DENIAL_SCALE} (/etc/denial/outputs.conf)"
+        else
+            echo "==> Guest has its own /etc/denial/outputs.conf; left as it is"
+        fi
+        sync
+        umount "${MNT}" || { echo "ERROR: could not unmount ${MNT}" >&2; exit 6; }
+    else
+        echo "WARNING: could not mount the guest disk to set the UI scale; booting without it"
+    fi
+fi
+# Sound: virtio-snd on the phone's audio through AAudio (audioserver keeps running in
+# switch-denial.sh). The guest kernel has the virtio sound driver; PipeWire plays on it. AUDIO=0 drops it.
+AUDIO_ARGS=""
+[ "${AUDIO:-1}" = "1" ] && AUDIO_ARGS="--virtio-mmio-snd --virtio-snd backend=aaudio"
+
 rm -f "${STAGE}/crosvm.sock" "${STAGE}/logs/console.log" "${STAGE}/logs/sbsa.log" "${STAGE}/logs/crosvm.log"
 echo "==> Denial on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS}"
 # The phone's GPU through the amdgpu virtio native context, as run-s24.sh does for iOS: the
@@ -117,6 +146,7 @@ CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     --gpu "${GPU_SPEC}" \
     --virtio-mmio-input \
     ${INPUT_ARGS} \
+    ${AUDIO_ARGS} \
     --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen=gpu-0 \
     --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true \
     --socket "${STAGE}/crosvm.sock" \
