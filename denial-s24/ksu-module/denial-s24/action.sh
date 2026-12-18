@@ -24,7 +24,7 @@ echo "=========================================="
 vnc_up() { grep -qiE ":$(printf '%04X' "${VNC_PORT}") 00000000:0000 0A" /proc/net/tcp 2>/dev/null; }
 how_to_view() {
     echo "화면 보기: VNC 뷰어 앱에서 127.0.0.1 포트 ${VNC_PORT} (비밀번호 없음)."
-    echo "이 폰 안에서만 열림. 게스트 계정 denial / denial."
+    echo "이 폰 안에서만 열림. 처음 켜면 Denial 설정 화면에서 계정을 만듦."
 }
 
 VM_UP=0
