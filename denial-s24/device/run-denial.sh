@@ -57,6 +57,7 @@ rm -f "${STAGE}/crosvm.sock" "${STAGE}/logs/console.log" "${STAGE}/logs/sbsa.log
 echo "==> Denial on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS}"
 set -f   # the --gpu displays=[[...]] list must not be read as a glob
 # Direct kernel boot (no firmware): the guest kernel has every virtio-mmio driver built in.
+# This crosvm takes the kernel as the last positional argument (no --kernel flag).
 # virtio-gpu is 2D for now; the guest draws with Mesa's software renderer.
 CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     --hypervisor kvm \
@@ -67,16 +68,16 @@ CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     --cpu-capacity "${CAP}" \
     ${CLUSTERS} \
     --virtio-mmio-edge-irq \
-    --virtio-mmio-block path="${STAGE}/denial-rootfs.img" \
+    --virtio-mmio-block "${STAGE}/denial-rootfs.img",ro=false \
     --virtio-mmio-gpu \
     --gpu backend=2d,displays=[[mode=windowed[${GUEST_W},${GUEST_H}]]] \
     --virtio-mmio-input \
     --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen=gpu-0 \
-    --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true,earlycon=true \
+    --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true \
     --socket "${STAGE}/crosvm.sock" \
     -p "root=/dev/vda rw rootwait console=ttyS0 loglevel=4 ${EXTRA_KERNEL_ARGS}" \
     ${EXTRA_CROSVM_ARGS} \
-    --kernel "${STAGE}/Image" \
+    "${STAGE}/Image" \
     > "${STAGE}/logs/crosvm.log" 2>&1 < /dev/null &
 echo $! > "${STAGE}/crosvm.pid"
 set +f
