@@ -72,6 +72,9 @@ restore_oneui() {
     echo "${ORIG_SWAPPINESS}" > /proc/sys/vm/swappiness 2>/dev/null || true
     [ -n "${FW_LOOP_PID}" ] && kill "${FW_LOOP_PID}" 2>/dev/null || true
     [ -n "${FROZEN_PIDS}" ] && kill -CONT ${FROZEN_PIDS} 2>/dev/null || true
+    if [ -s "${STAGE}/backlight.saved" ]; then
+        while read -r b v; do echo "$v" > "$b/brightness" 2>/dev/null; done < "${STAGE}/backlight.saved"
+    fi
     setprop ctl.start "${COMPOSER_SVC}" 2>/dev/null || true
     sleep 0.3
     setprop ctl.start surfaceflinger 2>/dev/null || true
@@ -138,7 +141,9 @@ nohup sh -c "L='${STAGE}/logs/softdog.log'; : > \"\$L\"; while true; do for w in
 done; sleep 5; done" </dev/null >/dev/null 2>&1 &
 WDOG_PID=$!
 # Samsung's init can start zygote again (the composer's onrestart, other services): keep it down.
-nohup sh -c "while true; do case \"\$(getprop init.svc.zygote)\" in running|restarting) setprop ctl.stop zygote ;; esac; sleep 1; done" </dev/null >/dev/null 2>&1 &
+# Same for SurfaceFlinger, the boot animation and the composer (onelinux.sh keeps all of them
+# down): a composer that init brings back takes DRM master from the viewer.
+nohup sh -c "while true; do for s in zygote zygote_secondary surfaceflinger bootanim ${COMPOSER_SVC}; do case \"\$(getprop init.svc.\$s)\" in running|restarting) setprop ctl.stop \$s ;; esac; done; sleep 0.5; done" </dev/null >/dev/null 2>&1 &
 FW_LOOP_PID=$!
 
 echo "==> Stopping surfaceflinger and ${COMPOSER_SVC}..."
@@ -155,6 +160,20 @@ fi
 
 # Samsung touch controller stays on when the composer is gone (same sysfs as S25).
 [ -w /sys/class/sec/tsp/enabled ] && echo 2,1 > /sys/class/sec/tsp/enabled 2>/dev/null || true
+
+# Backlight: on the iOS side oneos-hw-bridge drives it; here nobody does, and with One UI and the
+# composer gone it can sit at 0 and hide a working picture (onelinux.sh sets it to half then).
+# The old values are kept and put back on return.
+: > "${STAGE}/backlight.saved"
+for b in /sys/class/backlight/*; do
+    [ -w "$b/brightness" ] || continue
+    cur="$(cat "$b/brightness" 2>/dev/null)"; max="$(cat "$b/max_brightness" 2>/dev/null)"
+    echo "${b} ${cur}" >> "${STAGE}/backlight.saved"
+    echo "==> Backlight ${b##*/}: ${cur}/${max}"
+    if [ -n "${max}" ] && [ "${cur:-0}" -lt $((max / 2)) ]; then
+        echo $((max / 2)) > "$b/brightness" 2>/dev/null && echo "==> Backlight ${b##*/} set to $((max / 2))"
+    fi
+done
 
 if [ "${BOOT_VM}" = "1" ]; then
     echo "==> One UI is down; booting Denial..."
