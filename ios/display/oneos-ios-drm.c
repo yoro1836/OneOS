@@ -29,6 +29,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -813,7 +815,129 @@ typedef struct {
     int32_t slot_id[MAX_SLOTS];
     int32_t slot_x[MAX_SLOTS];
     int32_t slot_y[MAX_SLOTS];
+    bool slot_dirty[MAX_SLOTS];   /* changed since the last SYN_REPORT (virtio touch path) */
+    int32_t sent_id[MAX_SLOTS];   /* tracking id the guest last saw for the slot */
+    bool touch_sent;              /* BTN_TOUCH the guest last saw */
 } ev_dev_t;
+
+/* ---- virtio-input sockets: crosvm `--input multi-touch[path=..]` / `--input keyboard[path=..]`
+ * connect to these when the VM starts; each event is a struct virtio_input_event
+ * (le16 type, le16 code, le32 value), the same triple as evdev. The guest then sees a real
+ * touchscreen and real keys instead of the VNC pointer. Only the input thread touches them. */
+typedef struct {
+    const char *what;
+    int lfd;   /* listening socket */
+    int fd;    /* crosvm's connection, -1 until it connects */
+} vin_sock_t;
+
+static vin_sock_t g_vtouch = {.what = "touch", .lfd = -1, .fd = -1};
+static vin_sock_t g_vkeys = {.what = "keys", .lfd = -1, .fd = -1};
+static int g_vtouch_w = 1080, g_vtouch_h = 2340;
+
+static int vin_listen(vin_sock_t *v, const char *path) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof(a.sun_path)) { fprintf(stderr, "[oneos-ios-drm] %s socket path too long\n", v->what); return -1; }
+    strcpy(a.sun_path, path);
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) { perror("socket(virtio-input)"); return -1; }
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(fd, 1) < 0) {
+        fprintf(stderr, "[oneos-ios-drm] %s socket %s: %s\n", v->what, path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    chmod(path, 0600);
+    v->lfd = fd;
+    fprintf(stderr, "[oneos-ios-drm] virtio %s socket listening on %s\n", v->what, path);
+    return 0;
+}
+
+static void vin_accept(vin_sock_t *v) {
+    int c = accept4(v->lfd, NULL, NULL, SOCK_CLOEXEC);
+    if (c < 0) return;
+    if (v->fd >= 0) close(v->fd);
+    v->fd = c;
+    fprintf(stderr, "[oneos-ios-drm] crosvm connected to the virtio %s socket\n", v->what);
+}
+
+static void vin_close(vin_sock_t *v, const char *why) {
+    if (v->fd < 0) return;
+    close(v->fd);
+    v->fd = -1;
+    fprintf(stderr, "[oneos-ios-drm] virtio %s socket closed (%s)\n", v->what, why);
+}
+
+/* crosvm writes guest->host events (LEDs and the like) back; nobody needs them here. */
+static void vin_drain(vin_sock_t *v) {
+    uint8_t buf[256];
+    ssize_t n = recv(v->fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n == 0) vin_close(v, "crosvm went away");
+    else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) vin_close(v, strerror(errno));
+}
+
+static void vin_send(vin_sock_t *v, uint16_t type, uint16_t code, int32_t value) {
+    if (v->fd < 0) return;
+    uint32_t u = (uint32_t)value;
+    uint8_t b[8] = {(uint8_t)type, (uint8_t)(type >> 8), (uint8_t)code, (uint8_t)(code >> 8),
+                    (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24)};
+    size_t off = 0;
+    while (off < sizeof(b)) {
+        ssize_t n = send(v->fd, b + off, sizeof(b) - off, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { vin_close(v, n < 0 ? strerror(errno) : "short write"); return; }
+        off += (size_t)n;
+    }
+}
+
+/* One touch frame to the guest: every slot that changed, then BTN_TOUCH and ABS_X/Y for the
+ * first finger (the device advertises both), then SYN_REPORT. */
+static void vin_touch_frame(ev_dev_t *e, bool rotate_cw90) {
+    int active = 0, first = -1;
+    for (int s = 0; s < MAX_SLOTS; s++) {
+        if (e->slot_id[s] >= 0) { if (first < 0) first = s; active++; }
+    }
+    int32_t fx = 0, fy = 0;
+    for (int s = 0; s < MAX_SLOTS; s++) {
+        bool down = e->slot_id[s] >= 0;
+        int32_t gx = 0, gy = 0;
+        if (down) {
+            double nx = (double)(e->slot_x[s] - e->min_x) / (double)(e->max_x - e->min_x);
+            double ny = (double)(e->slot_y[s] - e->min_y) / (double)(e->max_y - e->min_y);
+            nx = nx < 0 ? 0 : (nx > 1 ? 1 : nx);
+            ny = ny < 0 ? 0 : (ny > 1 ? 1 : ny);
+            if (rotate_cw90) { double t = nx; nx = ny; ny = 1.0 - t; }
+            gx = (int32_t)(nx * (g_vtouch_w - 1) + 0.5);
+            gy = (int32_t)(ny * (g_vtouch_h - 1) + 0.5);
+            if (s == first) { fx = gx; fy = gy; }
+        }
+        if (!e->slot_dirty[s]) continue;
+        e->slot_dirty[s] = false;
+        if (!down && e->sent_id[s] < 0) continue;
+        vin_send(&g_vtouch, EV_ABS, ABS_MT_SLOT, s);
+        if (!down) {
+            vin_send(&g_vtouch, EV_ABS, ABS_MT_TRACKING_ID, -1);
+            e->sent_id[s] = -1;
+            continue;
+        }
+        if (e->sent_id[s] != e->slot_id[s]) {
+            /* the guest's absinfo for the id is 0..max, so keep it positive */
+            vin_send(&g_vtouch, EV_ABS, ABS_MT_TRACKING_ID, e->slot_id[s] & 0xffff);
+            e->sent_id[s] = e->slot_id[s];
+        }
+        vin_send(&g_vtouch, EV_ABS, ABS_MT_POSITION_X, gx);
+        vin_send(&g_vtouch, EV_ABS, ABS_MT_POSITION_Y, gy);
+    }
+    bool touching = active > 0;
+    if (touching != e->touch_sent) {
+        vin_send(&g_vtouch, EV_KEY, BTN_TOUCH, touching ? 1 : 0);
+        e->touch_sent = touching;
+    }
+    if (touching) {
+        vin_send(&g_vtouch, EV_ABS, ABS_X, fx);
+        vin_send(&g_vtouch, EV_ABS, ABS_Y, fy);
+    }
+    vin_send(&g_vtouch, EV_SYN, SYN_REPORT, 0);
+}
 
 static bool test_bit(const uint8_t *bits, int bit) {
     return (bits[bit / 8] & (1u << (bit % 8))) != 0;
@@ -917,7 +1041,7 @@ static int open_evdevs(ev_dev_t *devs, int max_n) {
         memset(e, 0, sizeof(*e));
         e->fd = fd;
         e->kind = kind;
-        for (int s = 0; s < MAX_SLOTS; s++) e->slot_id[s] = -1;
+        for (int s = 0; s < MAX_SLOTS; s++) { e->slot_id[s] = -1; e->sent_id[s] = -1; }
 
         if (kind == EV_TOUCH) {
             struct input_absinfo ax = {0}, ay = {0};
@@ -946,15 +1070,27 @@ static void *input_thread_fn(void *arg) {
     int cur_x = 540, cur_y = 1170;
     uint8_t btn_mask = 0;
 
+    vin_sock_t *vs[2] = {&g_vtouch, &g_vkeys};
     while (!g_stop) {
-        struct pollfd pfds[MAX_EVDEVS];
+        struct pollfd pfds[MAX_EVDEVS + 4];
         for (int i = 0; i < in->nev; i++) {
             pfds[i].fd = in->evdevs[i].fd;
             pfds[i].events = POLLIN;
             pfds[i].revents = 0;
         }
-        int rc = poll(pfds, (nfds_t)in->nev, 20);
+        /* after the evdevs: each socket's listener, then its connection (-1 is skipped by poll) */
+        for (int k = 0; k < 2; k++) {
+            pfds[in->nev + 2 * k] = (struct pollfd){.fd = vs[k]->lfd, .events = POLLIN};
+            pfds[in->nev + 2 * k + 1] = (struct pollfd){.fd = vs[k]->fd, .events = POLLIN};
+        }
+        int rc = poll(pfds, (nfds_t)(in->nev + 4), 20);
         if (rc < 0 && errno != EINTR) break;
+
+        for (int k = 0; k < 2; k++) {
+            if (vs[k]->lfd >= 0 && (pfds[in->nev + 2 * k].revents & POLLIN)) vin_accept(vs[k]);
+            else if (vs[k]->fd >= 0 && (pfds[in->nev + 2 * k + 1].revents & (POLLIN | POLLHUP | POLLERR)))
+                vin_drain(vs[k]);
+        }
 
         for (int i = 0; i < in->nev; i++) {
             if (!(pfds[i].revents & POLLIN)) continue;
@@ -967,6 +1103,30 @@ static void *input_thread_fn(void *arg) {
                 } else if (ev.type == EV_KEY && ev.code == KEY_VOLUMEDOWN) {
                     vol_down = (ev.value != 0);
                     chord_start = (vol_up && vol_down) ? now_ms() : 0;
+                }
+
+                /* Real touchscreen and keys for the guest when crosvm is on the sockets. */
+                if (e->kind == EV_TOUCH && g_vtouch.fd >= 0) {
+                    if (ev.type == EV_ABS) {
+                        if (ev.code == ABS_MT_SLOT && ev.value >= 0 && ev.value < MAX_SLOTS)
+                            e->slot = ev.value;
+                        else if (ev.code == ABS_MT_TRACKING_ID)
+                            { e->slot_id[e->slot] = ev.value; e->slot_dirty[e->slot] = true; }
+                        else if (ev.code == ABS_MT_POSITION_X)
+                            { e->slot_x[e->slot] = ev.value; e->slot_dirty[e->slot] = true; }
+                        else if (ev.code == ABS_MT_POSITION_Y)
+                            { e->slot_y[e->slot] = ev.value; e->slot_dirty[e->slot] = true; }
+                    } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                        vin_touch_frame(e, in->rotate_cw90);
+                    }
+                    continue;
+                }
+                if ((e->kind == EV_KEYS || e->kind == EV_KBD) && g_vkeys.fd >= 0) {
+                    if (ev.type == EV_KEY && ev.code >= KEY_ESC && ev.code <= KEY_MICMUTE)
+                        vin_send(&g_vkeys, EV_KEY, ev.code, ev.value);
+                    else if (ev.type == EV_SYN && ev.code == SYN_REPORT)
+                        vin_send(&g_vkeys, EV_SYN, SYN_REPORT, 0);
+                    continue;
                 }
 
                 uint16_t rw = in->rfb->w, rh = in->rfb->h;
@@ -1168,6 +1328,7 @@ int main(int argc, char **argv) {
     const char *ready_path = NULL;
     const char *pid_path = NULL;
     const char *stop_cmd = NULL;
+    const char *touch_sock = NULL, *keys_sock = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--host") && i + 1 < argc) host = argv[++i];
@@ -1179,6 +1340,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ready-file") && i + 1 < argc) ready_path = argv[++i];
         else if (!strcmp(argv[i], "--pid-file") && i + 1 < argc) pid_path = argv[++i];
         else if (!strcmp(argv[i], "--stop-cmd") && i + 1 < argc) stop_cmd = argv[++i];
+        else if (!strcmp(argv[i], "--touch-sock") && i + 1 < argc) touch_sock = argv[++i];
+        else if (!strcmp(argv[i], "--keys-sock") && i + 1 < argc) keys_sock = argv[++i];
+        else if (!strcmp(argv[i], "--touch-size") && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w > 1 && h > 1) { g_vtouch_w = w; g_vtouch_h = h; }
+        }
     }
 
     signal(SIGINT, on_sig);
@@ -1187,6 +1354,11 @@ int main(int argc, char **argv) {
     if (kms_sentinel) {
         return run_kms_sentinel(drm_dev, lock_path, ready_path, pid_path, stop_cmd);
     }
+
+    /* Listen before anything else: crosvm connects to these when it starts, and the VM may be
+     * launched right after this process. */
+    if (touch_sock) vin_listen(&g_vtouch, touch_sock);
+    if (keys_sock) vin_listen(&g_vkeys, keys_sock);
 
     kms_ctx_t drm;
     if (drm_init(&drm, drm_dev, force_rotate) < 0) return 1;

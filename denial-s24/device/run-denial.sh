@@ -90,6 +90,16 @@ if [ "${GPU}" = "1" ]; then
         echo "WARNING: no /dev/dri/renderD* on this phone; booting with the 2D GPU (GPU=0)"
     fi
 fi
+# Real touchscreen and keys: virtio-input devices fed by the panel viewer (switch-denial.sh starts
+# it first; crosvm connects to its sockets here). Without them the guest only has the VNC pointer.
+INPUT_ARGS=""
+if [ -S "${VIRTIO_TOUCH_SOCK:-}" ]; then
+    INPUT_ARGS="${INPUT_ARGS} --input multi-touch[path=${VIRTIO_TOUCH_SOCK},width=${GUEST_W},height=${GUEST_H},name=s24-touchscreen]"
+fi
+if [ -S "${VIRTIO_KEYS_SOCK:-}" ]; then
+    INPUT_ARGS="${INPUT_ARGS} --input keyboard[path=${VIRTIO_KEYS_SOCK},name=s24-keys]"
+fi
+[ -n "${INPUT_ARGS}" ] && echo "==> Touchscreen and keys from the panel viewer:${INPUT_ARGS}"
 set -f   # the --gpu displays=[[...]] list must not be read as a glob
 # Direct kernel boot (no firmware): the guest kernel has every virtio-mmio driver built in.
 # This crosvm takes the kernel as the last positional argument (no --kernel flag).
@@ -106,6 +116,7 @@ CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
     --virtio-mmio-gpu \
     --gpu "${GPU_SPEC}" \
     --virtio-mmio-input \
+    ${INPUT_ARGS} \
     --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen=gpu-0 \
     --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true \
     --socket "${STAGE}/crosvm.sock" \

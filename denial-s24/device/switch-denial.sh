@@ -67,8 +67,11 @@ ORIG_DISABLE_RESCUE="$(getprop persist.sys.disable_rescue)"
 FW_LOOP_PID=""
 WDOG_PID=""
 
+DRM_PID=""
 restore_oneui() {
     echo "==> Giving the panel back to One UI..."
+    # The viewer holds the panel as DRM master; the composer cannot start while it lives.
+    [ -n "${DRM_PID}" ] && kill -TERM "${DRM_PID}" 2>/dev/null || true
     echo "${ORIG_SWAPPINESS}" > /proc/sys/vm/swappiness 2>/dev/null || true
     [ -n "${FW_LOOP_PID}" ] && kill "${FW_LOOP_PID}" 2>/dev/null || true
     [ -n "${FROZEN_PIDS}" ] && kill -CONT ${FROZEN_PIDS} 2>/dev/null || true
@@ -175,12 +178,6 @@ for b in /sys/class/backlight/*; do
     fi
 done
 
-if [ "${BOOT_VM}" = "1" ]; then
-    echo "==> One UI is down; booting Denial..."
-    sh "${STAGE}/run-denial.sh" || { echo "ERROR: Denial did not start (see above)"; exit 40; }
-    wait_display 180
-fi
-
 echo "==> Drawing Denial on the panel (hold Vol+ and Vol- 1.5 s to return)..."
 # The panel is on whichever card has the DSI connector (card1 on the S24, not card0 as on the S25).
 DRM_CARD="${DRM_CARD:-}"
@@ -192,7 +189,14 @@ echo "==> Panel card: ${DRM_CARD}"
 # Kernel log for this session (DECON/DSI errors scroll out of dmesg fast under sgpu's noise).
 dmesg -w > "${STAGE}/logs/kmsg.log" 2>&1 &
 KMSG_PID=$!
-"${DRM_VIEWER}" --host 127.0.0.1 --port "${VNC_PORT}" --drm "${DRM_CARD}" &
+# The viewer goes up before the VM: it listens on the touch and key sockets that crosvm's
+# virtio-input devices connect to when the VM starts (a real touchscreen and real keys in the
+# guest), and keeps retrying the VNC screen until the guest draws.
+TOUCH_SOCK="${STAGE}/touch.sock"
+KEYS_SOCK="${STAGE}/keys.sock"
+rm -f "${TOUCH_SOCK}" "${KEYS_SOCK}"
+"${DRM_VIEWER}" --host 127.0.0.1 --port "${VNC_PORT}" --drm "${DRM_CARD}" \
+    --touch-sock "${TOUCH_SOCK}" --keys-sock "${KEYS_SOCK}" --touch-size "${GUEST_W:-1080}x${GUEST_H:-2340}" &
 DRM_PID=$!
 # 5 s in: who holds the panel card, and what DRM thinks is on the CRTC and planes.
 ( sleep 5; D="${STAGE}/logs/drm-state.log"; : > "$D"
@@ -204,6 +208,15 @@ DRM_PID=$!
   for b in /sys/class/backlight/*; do echo "== ${b##*/} $(cat "$b/brightness")/$(cat "$b/max_brightness") bl_power=$(cat "$b/bl_power" 2>/dev/null)" >> "$D"; done
   for c in /sys/class/drm/card*-DSI-*; do echo "== ${c##*/} status=$(cat "$c/status") enabled=$(cat "$c/enabled") dpms=$(cat "$c/dpms" 2>/dev/null)" >> "$D"; done
 ) &
+n=0; while [ "$n" -lt 30 ] && ! { [ -S "${TOUCH_SOCK}" ] && [ -S "${KEYS_SOCK}" ]; }; do n=$((n + 1)); sleep 0.1; done
+
+if [ "${BOOT_VM}" = "1" ]; then
+    echo "==> One UI is down; booting Denial..."
+    VIRTIO_TOUCH_SOCK="${TOUCH_SOCK}" VIRTIO_KEYS_SOCK="${KEYS_SOCK}" sh "${STAGE}/run-denial.sh" \
+        || { echo "ERROR: Denial did not start (see above)"; exit 40; }
+    wait_display 180
+fi
+
 # The viewer keeps reconnecting if the VM goes away; end it then, so One UI comes back.
 VM_PID="$(cat "${STAGE}/crosvm.pid")"
 while kill -0 "${DRM_PID}" 2>/dev/null; do
