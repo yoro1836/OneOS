@@ -21,6 +21,13 @@ echo "=========================================="
 [ -c /dev/kvm ] || { echo "ERROR: /dev/kvm 없음"; exit 1; }
 [ -x "${CROSVM}" ] || { echo "ERROR: crosvm 없음 (${CROSVM}). oneos-ios-s24 모듈이 필요함."; exit 4; }
 
+# A pid file counts only while its pid is still a crosvm (pids get reused after a reboot or a crash).
+crosvm_alive() {
+    [ -f "$1" ] || return 1
+    pid="$(cat "$1" 2>/dev/null)"
+    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null || return 1
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q crosvm
+}
 vnc_up() { grep -qiE ":$(printf '%04X' "${VNC_PORT}") 00000000:0000 0A" /proc/net/tcp 2>/dev/null; }
 how_to_view() {
     echo "화면 보기: VNC 뷰어 앱에서 127.0.0.1 포트 ${VNC_PORT} (비밀번호 없음)."
@@ -28,7 +35,7 @@ how_to_view() {
 }
 
 VM_UP=0
-[ -f "${STAGE}/crosvm.pid" ] && kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null && VM_UP=1
+crosvm_alive "${STAGE}/crosvm.pid" && VM_UP=1
 
 if [ "${VM_UP}" = "1" ]; then
     echo "Denial 켜져 있음 (pid $(cat "${STAGE}/crosvm.pid"))."
@@ -66,10 +73,12 @@ if [ -f "${IMPORT_DIR}/denial-rootfs.img.gz" ]; then
     fi
 fi
 # The guest grows its filesystem to the file's size at boot; extending keeps it sparse.
+# Sizes are compared in awk: the shell's arithmetic is 32-bit and 24 GiB overflows to 0.
 if [ -f "${STAGE}/denial-rootfs.img" ]; then
-    want=$((DISK_GB * 1024 * 1024 * 1024))
     have=$(stat -c %s "${STAGE}/denial-rootfs.img")
-    [ "${have}" -lt "${want}" ] && truncate -s "${want}" "${STAGE}/denial-rootfs.img"
+    if awk -v h="${have}" -v g="${DISK_GB}" 'BEGIN { exit !(h < g * 1073741824) }'; then
+        truncate -s "${DISK_GB}G" "${STAGE}/denial-rootfs.img"
+    fi
 fi
 
 MISSING=""
@@ -83,8 +92,8 @@ if [ -n "${MISSING}" ]; then
 fi
 
 # Safety: the iOS VM pins its RAM and owns the panel; don't start next to it.
-if [ -f "${IOS_STAGE}/crosvm.pid" ] && kill -0 "$(cat "${IOS_STAGE}/crosvm.pid")" 2>/dev/null; then
-    echo "iOS VM이 켜져 있어서 Denial을 띄우지 않음. iOS를 먼저 끄세요."
+if crosvm_alive "${IOS_STAGE}/crosvm.pid"; then
+    echo "iOS VM이 켜져 있어서 Denial을 띄우지 않음 (pid $(cat "${IOS_STAGE}/crosvm.pid")). iOS를 먼저 끄세요."
     exit 0
 fi
 # 2. Boot in the background; One UI stays as it is.
