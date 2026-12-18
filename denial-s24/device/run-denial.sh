@@ -72,28 +72,35 @@ done
 CLUSTERS="${CLUSTERS} --cpu-cluster ${CUR}"
 VCPUS=$i
 
-# UI scale: Denial reads /etc/denial/outputs.conf in the guest disk; without it every output runs
-# at scale 1, which is tiny on a ~416 ppi panel. The guest's output is virtio-gpu's connector,
-# Virtual-1. Written only where the disk has none or has ours, with the disk mounted for a moment
-# before crosvm opens it. DENIAL_SCALE= (empty) leaves the disk alone.
+# UI scale: Denial reads /etc/denial/outputs.conf in the guest disk (the image ships it as a template
+# of comments only) when the guest user has no ~/.config/denial/outputs.conf; without a scale line
+# every output runs at scale 1, which is tiny on a ~416 ppi panel. The guest's output is virtio-gpu's
+# connector, Virtual-1. Our block goes at the end of that file, between markers, and is replaced on
+# the next run; the rest of the file is left as it is. The disk is mounted for a moment before crosvm
+# opens it. DENIAL_SCALE= (empty) leaves the disk alone.
 DENIAL_SCALE="${DENIAL_SCALE-2}"
 if [ -n "${DENIAL_SCALE}" ]; then
+    # The loop device reads the image as the kernel, which SELinux keeps out of shell_data_file
+    # (/data/local/tmp). KernelSU adds that one rule to the live policy, until the next reboot.
+    [ -x /data/adb/ksud ] && /data/adb/ksud sepolicy patch \
+        "allow kernel shell_data_file file { read write open getattr }" >/dev/null 2>&1 || true
     MNT="${STAGE}/rootfs-mnt"
     mkdir -p "${MNT}"
-    if mount -t ext4 -o loop,rw "${STAGE}/denial-rootfs.img" "${MNT}" 2>/dev/null; then
+    if MOUNT_ERR="$(mount -t ext4 -o loop,rw "${STAGE}/denial-rootfs.img" "${MNT}" 2>&1)"; then
         OC="${MNT}/etc/denial/outputs.conf"
-        if [ ! -e "${OC}" ] || grep -q '^# written by run-denial.sh' "${OC}"; then
-            mkdir -p "${MNT}/etc/denial"
-            printf '# written by run-denial.sh: the S24 panel through virtio-gpu, about 416 ppi\nVirtual-1=0,0\nscale=Virtual-1,%s\n' "${DENIAL_SCALE}" > "${OC}"
-            chmod 0644 "${OC}"
-            echo "==> Guest UI scale ${DENIAL_SCALE} (/etc/denial/outputs.conf)"
-        else
-            echo "==> Guest has its own /etc/denial/outputs.conf; left as it is"
-        fi
+        mkdir -p "${MNT}/etc/denial"
+        touch "${OC}"
+        sed -i '/^# >>> run-denial.sh/,/^# <<< run-denial.sh/d' "${OC}"
+        printf '# >>> run-denial.sh: the S24 panel through virtio-gpu, about 416 ppi\nVirtual-1=0,0\nscale=Virtual-1,%s\n# <<< run-denial.sh\n' "${DENIAL_SCALE}" >> "${OC}"
+        chmod 0644 "${OC}"
+        echo "==> Guest UI scale ${DENIAL_SCALE} (/etc/denial/outputs.conf)"
+        for u in "${MNT}"/home/*/.config/denial/outputs.conf; do
+            [ -e "$u" ] && echo "NOTE: ${u#${MNT}} exists in the guest and comes before /etc/denial/outputs.conf"
+        done
         sync
         umount "${MNT}" || { echo "ERROR: could not unmount ${MNT}" >&2; exit 6; }
     else
-        echo "WARNING: could not mount the guest disk to set the UI scale; booting without it"
+        echo "WARNING: could not mount the guest disk to set the UI scale (${MOUNT_ERR}); booting without it"
     fi
 fi
 # Sound: virtio-snd on the phone's audio through AAudio (audioserver keeps running in
