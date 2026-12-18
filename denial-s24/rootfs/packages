@@ -1,0 +1,27 @@
+# Packages in the Denial guest image, one per line. Phonewave's image/packages/base, minus what
+# only real phone hardware uses; Phonewave's own packages (modem, fingerprint, sensors, Adreno
+# Mesa, Qualcomm DSP and KeyMint) are left out: the VM has none of that hardware.
+base
+archlinuxarm-keyring
+sudo
+openssh
+networkmanager
+polkit
+upower
+pipewire
+pipewire-audio
+pipewire-pulse
+wireplumber
+alsa-utils
+# Arch's Mesa: llvmpipe for the software path, and later the amdgpu virtio driver.
+mesa
+denial
+denial-flutter-engine
+noto-fonts
+noto-fonts-emoji
+xorg-xwayland
+kitty
+nano
+less
+htop
+zram-generator

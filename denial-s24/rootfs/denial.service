@@ -1,0 +1,48 @@
+# Denial's mobile session on the VM's screen.
+# From Phonewave image/rootfs/usr/lib/systemd/system/denial.service (MIT, denialwm/phonewave),
+# with the guest's user named here instead of in a setup drop-in, and Mesa's software
+# renderer: the VM's virtio-gpu has no 3D context yet.
+[Unit]
+Description=Denial phone session (S24 VM)
+After=systemd-logind.service systemd-user-sessions.service dbus.service systemd-udev-trigger.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=@USER@
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+WorkingDirectory=~
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=Denial
+Environment=XDG_CURRENT_DESKTOP=Denial
+Environment=TERMINAL=kitty
+Environment=LIBSEAT_BACKEND=logind
+Environment=DENIAL_SHELL_PROFILE=mobile
+Environment=DENIAL_CPU_PLACEMENT=1
+Environment=DENIAL_UI_CPU_MIN=1024
+Environment=DENIAL_RENDER_AHEAD=1
+# No GPU in the guest yet: Mesa's KMS software rasterizer, as Denial does on vmwgfx.
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+EnvironmentFile=-/etc/denial/vm.env
+ExecStart=/usr/bin/denial-session
+AmbientCapabilities=CAP_SYS_NICE
+LimitRTPRIO=10
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

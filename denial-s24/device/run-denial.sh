@@ -1,0 +1,89 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# On-device runner for the Denial Mobile guest on the Galaxy S24 (crosvm on pKVM).
+# Stage 1: runs next to One UI; the screen is on 127.0.0.1:VNC_PORT for a VNC viewer app.
+# Settings come from the environment (the module sources settings.conf first).
+set -e
+STAGE="${STAGE:-/data/local/tmp/denial-s24}"
+CROSVM="${CROSVM:-/data/local/tmp/oneos-ios/crosvm}"
+MEM_MIB="${MEM_MIB:-0}"
+MAX_MEM_MIB="${MAX_MEM_MIB:-4096}"
+HOST_RESERVE_MIB="${HOST_RESERVE_MIB:-2048}"
+HOST_CPUS="${HOST_CPUS:-4 5 6 7 8}"
+GUEST_W="${GUEST_W:-1080}"
+GUEST_H="${GUEST_H:-2340}"
+VNC_PORT="${VNC_PORT:-5900}"
+EXTRA_CROSVM_ARGS="${EXTRA_CROSVM_ARGS:-}"
+EXTRA_KERNEL_ARGS="${EXTRA_KERNEL_ARGS:-}"
+mkdir -p "${STAGE}/logs"
+[ -c /dev/kvm ] || { echo "ERROR: /dev/kvm is missing." >&2; exit 1; }
+[ -x "${CROSVM}" ] || { echo "ERROR: no crosvm at ${CROSVM} (install the oneos-ios-s24 module, or set CROSVM_PATH)" >&2; exit 1; }
+for f in Image denial-rootfs.img; do
+    [ -f "${STAGE}/$f" ] || { echo "ERROR: missing ${STAGE}/$f (press Action once with the files in Download/denial-s24)" >&2; exit 4; }
+done
+case "${CROSVM}" in /data/data/cn.classfun.droidvm/*) export LD_LIBRARY_PATH=/data/data/cn.classfun.droidvm/usr/lib ;; esac
+
+if [ -S "${STAGE}/crosvm.sock" ]; then
+    "${CROSVM}" stop "${STAGE}/crosvm.sock" >/dev/null 2>&1 || true
+    sleep 2
+fi
+
+# Guest RAM: pKVM pins every guest page, so leave room for Android.
+AVAIL=$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo)
+if [ "${MEM_MIB}" = "0" ]; then
+    MEM_MIB=$(( ((AVAIL - HOST_RESERVE_MIB) / 64) * 64 ))
+    [ "${MEM_MIB}" -gt "${MAX_MEM_MIB}" ] && MEM_MIB="${MAX_MEM_MIB}"
+fi
+if [ "${MEM_MIB}" -lt 1536 ]; then
+    echo "ERROR: only ${AVAIL} MiB available; Denial needs at least 1536 MiB of guest RAM." >&2
+    exit 3
+fi
+
+# vCPU i runs on the i-th host core. Capacity from sysfs, clusters = cores of equal capacity.
+i=0; CAP=""; AFF=""; CLUSTERS=""; LAST=""; CUR=""
+for c in ${HOST_CPUS}; do
+    cap=$(cat /sys/devices/system/cpu/cpu$c/cpu_capacity 2>/dev/null || echo 1024)
+    CAP="${CAP}${CAP:+,}$i=$cap"
+    AFF="${AFF}${AFF:+:}$i=$c"
+    if [ -n "${LAST}" ] && [ "$cap" != "${LAST}" ]; then
+        CLUSTERS="${CLUSTERS} --cpu-cluster ${CUR}"; CUR=""
+    fi
+    CUR="${CUR}${CUR:+,}$i"; LAST="$cap"; i=$((i + 1))
+done
+CLUSTERS="${CLUSTERS} --cpu-cluster ${CUR}"
+VCPUS=$i
+
+rm -f "${STAGE}/crosvm.sock" "${STAGE}/logs/console.log" "${STAGE}/logs/sbsa.log" "${STAGE}/logs/crosvm.log"
+echo "==> Denial on /dev/kvm: mem=${MEM_MIB} MiB (avail ${AVAIL}), vcpus=${VCPUS} on cores ${HOST_CPUS}"
+set -f   # the --gpu displays=[[...]] list must not be read as a glob
+# Direct kernel boot (no firmware): the guest kernel has every virtio-mmio driver built in.
+# virtio-gpu is 2D for now; the guest draws with Mesa's software renderer.
+CROSVM_PKVM=1 nohup setsid "${CROSVM}" run \
+    --hypervisor kvm \
+    --disable-sandbox \
+    --mem "${MEM_MIB}" \
+    --cpus "${VCPUS}" \
+    --cpu-affinity "${AFF}" \
+    --cpu-capacity "${CAP}" \
+    ${CLUSTERS} \
+    --virtio-mmio-edge-irq \
+    --virtio-mmio-block path="${STAGE}/denial-rootfs.img" \
+    --virtio-mmio-gpu \
+    --gpu backend=2d,displays=[[mode=windowed[${GUEST_W},${GUEST_H}]]] \
+    --virtio-mmio-input \
+    --vnc-server host=127.0.0.1,port="${VNC_PORT}",screen=gpu-0 \
+    --serial type=file,path="${STAGE}/logs/console.log",hardware=serial,num=1,console=true,earlycon=true \
+    --socket "${STAGE}/crosvm.sock" \
+    -p "root=/dev/vda rw rootwait console=ttyS0 loglevel=4 ${EXTRA_KERNEL_ARGS}" \
+    ${EXTRA_CROSVM_ARGS} \
+    --kernel "${STAGE}/Image" \
+    > "${STAGE}/logs/crosvm.log" 2>&1 < /dev/null &
+echo $! > "${STAGE}/crosvm.pid"
+set +f
+echo "${CROSVM}" > "${STAGE}/crosvm.path"
+sleep 2
+if kill -0 "$(cat "${STAGE}/crosvm.pid")" 2>/dev/null; then
+    echo "==> crosvm is running (pid $(cat "${STAGE}/crosvm.pid")). Serial: ${STAGE}/logs/console.log"
+else
+    echo "ERROR: crosvm exited:" >&2; tail -n 30 "${STAGE}/logs/crosvm.log" >&2; exit 5
+fi

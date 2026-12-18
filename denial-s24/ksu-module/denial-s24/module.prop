@@ -1,0 +1,6 @@
+id=denial-s24
+name=Denial Mobile VM for Galaxy S24 (pKVM)
+version=v0.1
+versionCode=1
+author=Yoro (S24) / denialwm (Denial, Phonewave) / crisazas (OneOS) / Droid-VM
+description=Press Action: boots Denial Mobile in crosvm next to One UI (stage 1, no panel takeover). View it with a VNC viewer app at 127.0.0.1:5900. Press again for status; Vol- within 5 s shuts it down. Needs the oneos-ios-s24 module (its crosvm). Put Image and denial-rootfs.img.gz in Download/denial-s24.
